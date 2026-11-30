@@ -2,7 +2,6 @@ import Link from "next/link";
 import { refreshMyPacks } from "@/app/my-packs/actions";
 import { requireAdult } from "@/lib/auth/session";
 import { isDemoMode } from "@/lib/demo/mode";
-import { packByHandle } from "@/lib/shopify/catalog";
 import { syncOwnedPacks } from "@/lib/shopify/sync-account";
 import { shopifyShopOrigin, shopUrl } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
@@ -64,11 +63,15 @@ export default async function MyPacksPage() {
 
 async function loadOwned(accountId: string) {
   const supabase = await createClient();
-  const { data } = await supabase.from("shopify_owned_packs").select("handle, owned_since, status").eq("account_id", accountId).order("owned_since");
-  return (data ?? []).map((row) => ({
+  const [owned, packs] = await Promise.all([
+    supabase.from("shopify_owned_packs").select("handle, owned_since, status").eq("account_id", accountId).order("owned_since"),
+    supabase.from("packs").select("slug, title"),
+  ]);
+  const titleFor = (handle: string) => packs.data?.find((pack) => pack.slug === handle)?.title ?? handle;
+  return (owned.data ?? []).map((row) => ({
     handle: row.handle as string,
     status: (row.status as string) || "owned",
-    title: packByHandle(row.handle as string)?.title ?? (row.handle as string),
-    since: row.status === "processing" ? "Payment still processing" : row.owned_since ? `Owned since ${new Date(row.owned_since as string).toLocaleDateString("en-GB")}` : "Owned",
+    title: titleFor(row.handle as string),
+    since: row.status === "processing" ? "Payment still processing" : row.owned_since ? `Owned since ${new Date(row.owned_since as string).toLocaleDateString("en-GB")}` : row.status === "owned" && !packs.data?.some((pack) => pack.slug === row.handle) ? "Content coming soon" : "Owned",
   }));
 }

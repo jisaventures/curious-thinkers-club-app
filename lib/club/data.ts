@@ -141,6 +141,7 @@ export async function loadDashboard() {
       slug: pack.slug,
       title: pack.title,
       shopify_product_id: "shopify_product_id" in pack ? (pack.shopify_product_id as string | null) : null,
+      shopify_handle: "shopify_handle" in pack ? (pack.shopify_handle as string | null) : null,
     })),
   });
   const owned = new Set(linked.map((row) => row.pack_id));
