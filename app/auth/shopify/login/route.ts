@@ -12,12 +12,15 @@ export async function GET(request: Request) {
       { status: 503 },
     );
   }
+  const env = shopifyCustomerEnv();
   const url = new URL(request.url);
+  if (new URL(request.url).host !== new URL(env.appBaseUrl).host) {
+    return NextResponse.redirect(new URL(url.pathname + url.search, env.appBaseUrl), 307);
+  }
   const returnTo = safeReturnTo(url.searchParams.get("returnTo"));
   const state = randomUrlSafe(32);
   const nonce = randomUrlSafe(32);
   const verifier = randomUrlSafe(32);
-  const env = shopifyCustomerEnv();
   const discovery = await shopifyDiscovery();
   const authorize = new URL(discovery.authorizationEndpoint);
   authorize.searchParams.set("client_id", env.clientId);

@@ -23,9 +23,21 @@ export async function GET(request: Request) {
   const stored = sealed ? openJson<Pkce>(sealed, shopifyCustomerEnv().sessionSecret) : null;
   const state = url.searchParams.get("state") ?? "";
   const code = url.searchParams.get("code") ?? "";
-  if (!stored || stored.exp < Date.now() || !safeEqual(stored.state, state) || !code) {
+  const reason = !sealed
+    ? "no_cookie"
+    : !stored
+      ? "unreadable"
+      : stored.exp < Date.now()
+        ? "expired"
+        : !safeEqual(stored.state, state)
+          ? "state_mismatch"
+          : !code
+            ? "no_code"
+            : "";
+  if (reason || !stored) {
+    console.warn(`Shopify callback state check failed (${reason || "unreadable"}) host=${url.host}`);
     return new NextResponse(
-      `<!doctype html><title>Sign-in didn't complete</title><body style="font-family:sans-serif;padding:2rem"><h1>Sign-in didn't complete</h1><p>That sign-in link has expired. Please start again.</p><p><a href="/auth/shopify/login">Try again</a></p></body>`,
+      `<!doctype html><title>Sign-in didn't complete</title><body style="font-family:sans-serif;padding:2rem"><h1>Sign-in didn't complete</h1><p>That sign-in link has expired. Please start again.</p><p><a href="${siteUrl()}/auth/shopify/login">Try again</a></p></body>`,
       { status: 400, headers: { "content-type": "text/html; charset=utf-8" } },
     );
   }
