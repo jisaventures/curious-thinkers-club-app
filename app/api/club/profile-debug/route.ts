@@ -1,3 +1,4 @@
+import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth/session";
 import { firstNameFromShopAccount } from "@/lib/auth/shopify";
@@ -5,7 +6,8 @@ import { applyNameFallbacks, loadCustomerCore, loadCustomerNameFallbacks, Shopif
 import { shopifyCustomerEnv } from "@/lib/shopify/config";
 import { shopifyGraphqlApi } from "@/lib/shopify/discovery";
 import { inspectShopName } from "@/lib/shopify/name";
-import { accessTokenFor, needsRelink, refreshShopProfile } from "@/lib/shopify/sync-account";
+import { isMissingColumn, parseSessionWriteError, SHOP_SESSION_ERROR_COOKIE } from "@/lib/shopify/session-store";
+import { accessTokenFor, loadDebugSession, needsRelink, refreshShopProfile } from "@/lib/shopify/sync-account";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 type QueryReport = { ok: boolean; httpStatus: number; errorCodes: string[]; errorPaths: string[] };
@@ -19,13 +21,13 @@ export async function GET(request: Request) {
   if (!user) return NextResponse.json({ error: "Sign in first." }, { status: 401 });
   const admin = createAdminClient();
   const shopId = shopifyCustomerEnv().shopId;
-  const [sessionRes, endpoint, relink] = await Promise.all([
-    admin.from("shopify_customer_sessions").select("shop_id, customer_gid, access_expires_at, profile_synced_at").eq("account_id", user.id).maybeSingle(),
-    shopifyGraphqlApi(),
-    needsRelink(user.id).catch(() => true),
-  ]);
-  const session = sessionRes.data;
-  const tokenWasExpired = Boolean(session?.access_expires_at && Date.parse(session.access_expires_at) <= Date.now());
+  const jar = await cookies();
+  const endpoint = await shopifyGraphqlApi();
+  const debugSession = await loadDebugSession(user.id, parseSessionWriteError(jar.get(SHOP_SESSION_ERROR_COOKIE)?.value));
+  const session = debugSession.row;
+  const relink = await needsRelink(user.id).catch(() => true);
+  const expiresAt = typeof session?.access_expires_at === "string" ? session.access_expires_at : "";
+  const tokenWasExpired = Boolean(expiresAt && Date.parse(expiresAt) <= Date.now());
   let tokenOk = false;
   let tokenRefreshOk: boolean | null = tokenWasExpired ? false : null;
   let tokenErrorCode: string | null = null;
@@ -75,23 +77,32 @@ export async function GET(request: Request) {
         chosenSource: "none" as const,
       };
   const gid = customer?.id ?? "";
+  const storedGid = typeof session?.customer_gid === "string" ? session.customer_gid : "";
+  const storedShopId = typeof session?.shop_id === "string" ? session.shop_id : "";
+  const [profileSyncedAtColumnExists, shopIdColumnExists] = await Promise.all([
+    columnExists(admin, "profile_synced_at", session),
+    columnExists(admin, "shop_id", session),
+  ]);
   const body = {
-    sessionRowExists: Boolean(session),
+    sessionRowExists: debugSession.sessionRowExists,
     tokenOk,
     tokenWasExpired,
     tokenRefreshOk,
     tokenErrorCode,
     apiVersion: endpoint.version,
-    shopIdMatches: endpoint.url.includes(`/${shopId}/`) && session?.shop_id === shopId,
-    customerGidMatchesAccount: Boolean(gid) && gid === session?.customer_gid && gid === account?.shopify_customer_id,
+    shopIdMatches: endpoint.url.includes(`/${shopId}/`) && storedShopId === shopId,
+    customerGidMatchesAccount: Boolean(gid) && gid === storedGid && gid === account?.shopify_customer_id,
     coreQuery,
     fallbackQuery,
     ...inspected,
     storedNameIsPlaceholder: !firstNameFromShopAccount(account?.display_name),
-    profileSyncedAtColumnExists: sessionRes.error?.code !== "42703",
+    profileSyncedAtColumnExists,
+    shopIdColumnExists,
     needsRelink: relink,
+    sessionWriteError: debugSession.sessionWriteError,
   };
 
+  let payload: typeof body & { saved?: boolean } = body;
   if (new URL(request.url).searchParams.get("refresh") === "1") {
     let saved = false;
     try {
@@ -101,7 +112,15 @@ export async function GET(request: Request) {
       const code = error instanceof ShopifyAuthError ? error.code : "refresh";
       console.warn("[profile] debug refresh failed", { code });
     }
-    return NextResponse.json({ ...body, saved });
+    payload = { ...body, saved };
   }
-  return NextResponse.json(body);
+  const response = NextResponse.json(payload);
+  if (debugSession.sessionRowExists) response.cookies.set(SHOP_SESSION_ERROR_COOKIE, "", { path: "/", maxAge: 0 });
+  return response;
+}
+
+async function columnExists(admin: ReturnType<typeof createAdminClient>, column: "shop_id" | "profile_synced_at", row: Record<string, unknown> | null) {
+  if (row && Object.prototype.hasOwnProperty.call(row, column)) return true;
+  const probed = await admin.from("shopify_customer_sessions").select(column).limit(1);
+  return !isMissingColumn(probed.error ? { code: probed.error.code, message: probed.error.message } : null, column);
 }

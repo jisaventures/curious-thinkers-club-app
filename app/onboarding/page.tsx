@@ -9,7 +9,8 @@ import { firstNameFromShopAccount, locationFromShopifyAddress } from "@/lib/auth
 import { demoAccountFromCookie } from "@/lib/demo/view";
 import { NameRefresh } from "@/components/onboarding/name-refresh";
 import { ShopifyAuthError } from "@/lib/shopify/customer-api";
-import { needsRelink, refreshShopProfile } from "@/lib/shopify/sync-account";
+import { redirectIfShopRelink } from "@/lib/shopify/relink-redirect";
+import { refreshShopProfile } from "@/lib/shopify/sync-account";
 
 export default async function OnboardingPage() {
   if (isDemoMode()) {
@@ -45,7 +46,7 @@ export default async function OnboardingPage() {
   }
   if (adult) redirect("/club");
   const shopFirstName = firstNameFromShopAccount(displayName);
-  const relink = await needsRelink(user.id).catch(() => false);
+  const relink = await redirectIfShopRelink(user.id, "/onboarding");
   return (
     <AppShell account={account} hideShop centered onboarding>
       {!shopFirstName && <NameRefresh />}
