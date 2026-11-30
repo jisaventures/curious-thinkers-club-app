@@ -1,74 +1,13 @@
-import { after } from "next/server";
 import { NextResponse } from "next/server";
-import { siteUrl } from "@/lib/env";
-import { missingShopifyCustomerEnv, shopifyCallbackUrl, shopifyCookieSecure, shopifyCustomerEnv } from "@/lib/shopify/config";
-import { shopifyDiscovery } from "@/lib/shopify/discovery";
-import { codeChallenge, randomUrlSafe } from "@/lib/shopify/pkce";
-import { sealJson } from "@/lib/shopify/seal";
-import { existingShopSession, refreshShopProfile, syncOwnedPacks } from "@/lib/shopify/sync-account";
+import { openingClubHtml } from "@/lib/shopify/opening-page";
 import { startTimer } from "@/lib/timing";
 
-export async function GET(request: Request) {
-  const timer = startTimer("login");
-  const missing = missingShopifyCustomerEnv();
-  if (missing.length) {
-    timer.done();
-    return NextResponse.json(
-      { error: `Shopify customer sign-in is not configured. Missing ${missing.join(", ")}.` },
-      { status: 503 },
-    );
-  }
+export function GET(request: Request) {
+  const timer = startTimer("interstitial");
   const url = new URL(request.url);
-  const returnTo = safeReturnTo(url.searchParams.get("returnTo"));
-  const force = url.searchParams.get("force") === "1";
-  if (!force) {
-    const session = await existingShopSession();
-    timer.mark("session");
-    if (session) {
-      const destination = session.adult ? returnTo : "/onboarding";
-      after(() => {
-        void refreshShopProfile(session.accountId).catch((error) => {
-          console.warn(`Shopify name refresh failed (${error instanceof Error ? error.name : "error"}).`);
-        });
-        void syncOwnedPacks(session.accountId, "", false).catch((error) => {
-          console.warn(`Shopify pack refresh failed (${error instanceof Error ? error.name : "error"}).`);
-        });
-      });
-      timer.done();
-      return NextResponse.redirect(`${siteUrl()}${destination}`);
-    }
-  }
-  const state = randomUrlSafe(32);
-  const nonce = randomUrlSafe(32);
-  const verifier = randomUrlSafe(32);
-  const env = shopifyCustomerEnv();
-  const discovery = await shopifyDiscovery();
-  timer.mark("discovery");
-  const authorize = new URL(discovery.authorizationEndpoint);
-  authorize.searchParams.set("client_id", env.clientId);
-  authorize.searchParams.set("response_type", "code");
-  authorize.searchParams.set("redirect_uri", shopifyCallbackUrl());
-  authorize.searchParams.set("scope", "openid email customer-account-api:full");
-  authorize.searchParams.set("state", state);
-  authorize.searchParams.set("nonce", nonce);
-  authorize.searchParams.set("code_challenge", codeChallenge(verifier));
-  authorize.searchParams.set("code_challenge_method", "S256");
-  authorize.searchParams.set("locale", "en-GB");
-  const response = NextResponse.redirect(authorize);
-  response.cookies.set("ctc_shopify_pkce", sealJson({ state, nonce, verifier, returnTo, exp: Date.now() + 10 * 60 * 1000 }, env.sessionSecret), {
-    httpOnly: true,
-    secure: shopifyCookieSecure(),
-    sameSite: "lax",
-    path: "/",
-    maxAge: 60 * 10,
-  });
-  timer.mark("redirect");
+  const next = `/auth/shopify/start${url.search}`;
   timer.done();
-  return response;
-}
-
-function safeReturnTo(value: string | null) {
-  if (!value || !value.startsWith("/") || value.startsWith("//") || value.includes("\\") || value.includes("://")) return "/club";
-  if (value === "/my-packs" || value.startsWith("/my-packs?")) return "/club";
-  return value;
+  return new NextResponse(openingClubHtml(next), {
+    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+  });
 }
