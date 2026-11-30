@@ -18,6 +18,13 @@ export type DemoAccount = {
   is_adult_confirmed: boolean;
   role: "member" | "admin";
   shopify_customer_id: string | null;
+  group_name?: string;
+  group_type?: string;
+  group_location?: string;
+  group_icon?: string;
+  group_icon_colour?: string;
+  group_bg?: string;
+  created_at?: string;
 };
 
 export type DemoChild = {
@@ -513,6 +520,14 @@ export function nicknameTaken(nickname: string) {
 
 export function createDemoFamily(input: {
   parentName: string;
+  group?: {
+    name: string;
+    type: string;
+    location: string;
+    icon: string;
+    background: string;
+    colour: string;
+  };
   children: Array<{
     firstName: string;
     nickname: string;
@@ -547,6 +562,13 @@ export function createDemoFamily(input: {
     is_adult_confirmed: true,
     role: "member",
     shopify_customer_id: null,
+    group_name: input.group?.name,
+    group_type: input.group?.type,
+    group_location: input.group?.location,
+    group_icon: input.group?.icon,
+    group_icon_colour: input.group?.colour,
+    group_bg: input.group?.background,
+    created_at: new Date().toISOString(),
   });
   const childIds = input.children.map((child) => {
     const id = crypto.randomUUID();
