@@ -77,8 +77,10 @@ export async function GET(request: Request) {
         chosenSource: "none" as const,
       };
   const gid = customer?.id ?? "";
-  const storedGid = typeof session?.customer_gid === "string" ? session.customer_gid : "";
+  let storedGid = typeof session?.customer_gid === "string" ? session.customer_gid : "";
   const storedShopId = typeof session?.shop_id === "string" ? session.shop_id : "";
+  let storedDisplayName = account?.display_name ?? null;
+  let accountCustomerGid = account?.shopify_customer_id ?? null;
   const [profileSyncedAtColumnExists, shopIdColumnExists] = await Promise.all([
     columnExists(admin, "profile_synced_at", session),
     columnExists(admin, "shop_id", session),
@@ -91,11 +93,11 @@ export async function GET(request: Request) {
     tokenErrorCode,
     apiVersion: endpoint.version,
     shopIdMatches: endpoint.url.includes(`/${shopId}/`) && storedShopId === shopId,
-    customerGidMatchesAccount: Boolean(gid) && gid === storedGid && gid === account?.shopify_customer_id,
+    customerGidMatchesAccount: Boolean(gid) && gid === storedGid && gid === accountCustomerGid,
     coreQuery,
     fallbackQuery,
     ...inspected,
-    storedNameIsPlaceholder: !firstNameFromShopAccount(account?.display_name),
+    storedNameIsPlaceholder: !firstNameFromShopAccount(storedDisplayName),
     profileSyncedAtColumnExists,
     shopIdColumnExists,
     needsRelink: relink,
@@ -112,7 +114,23 @@ export async function GET(request: Request) {
       const code = error instanceof ShopifyAuthError ? error.code : "refresh";
       console.warn("[profile] debug refresh failed", { code });
     }
-    payload = { ...body, saved };
+    const [freshAccount, freshSession] = await Promise.all([
+      admin.from("accounts").select("display_name, shopify_customer_id").eq("id", user.id).maybeSingle(),
+      admin.from("shopify_customer_sessions").select("customer_gid").eq("account_id", user.id).maybeSingle(),
+    ]);
+    if (freshAccount.data) {
+      storedDisplayName = freshAccount.data.display_name;
+      accountCustomerGid = freshAccount.data.shopify_customer_id;
+    }
+    if (typeof freshSession.data?.customer_gid === "string") storedGid = freshSession.data.customer_gid;
+    const relinkAfter = await needsRelink(user.id).catch(() => relink);
+    payload = {
+      ...body,
+      saved,
+      storedNameIsPlaceholder: !firstNameFromShopAccount(storedDisplayName),
+      customerGidMatchesAccount: Boolean(gid) && gid === storedGid && gid === accountCustomerGid,
+      needsRelink: relinkAfter,
+    };
   }
   const response = NextResponse.json(payload);
   if (debugSession.sessionRowExists) response.cookies.set(SHOP_SESSION_ERROR_COOKIE, "", { path: "/", maxAge: 0 });

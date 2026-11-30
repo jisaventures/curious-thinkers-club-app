@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { firstNameFromShopAccount, pickFirstName } from "./name.ts";
+import { applyAccountProfile, firstNameFromShopAccount, nameSavePlan, pickFirstName, welcomeFirstName } from "./name.ts";
 
 test("accents and a full name become a first name", () => {
   assert.deepEqual(pickFirstName({ firstName: "Élodie Marie" }), { name: "Elodie", source: "profile" });
@@ -38,4 +38,31 @@ test("an order billing address supplies the name when the profile is empty", () 
 
 test("a stored real name still reads as a first name", () => {
   assert.equal(firstNameFromShopAccount("Sam"), "Sam");
+});
+
+test("Friend is overwritten by the Shopify profile name on the signed-in account", () => {
+  const plan = nameSavePlan({ pickedName: "Josh", pickedSource: "profile", storedDisplayName: "Friend", adult: false });
+  assert.deepEqual(plan, { writeName: true, name: "Josh" });
+  assert.equal(welcomeFirstName("Friend", "Josh"), "Josh");
+  assert.equal(welcomeFirstName("Sam", "Josh"), "Sam");
+  assert.equal(firstNameFromShopAccount("Josh") === null, false);
+});
+
+test("a profile save updates the signed-in account and moves the current customer gid", () => {
+  const rows = applyAccountProfile(
+    [
+      { id: "signed-in", display_name: "Friend", shopify_customer_id: "gid://shopify/Customer/old" },
+      { id: "other", display_name: "Pat", shopify_customer_id: "gid://shopify/Customer/new" },
+    ],
+    "signed-in",
+    { name: "Josh", source: "profile", customerGid: "gid://shopify/Customer/new" },
+    false,
+  );
+  const signedIn = rows.find((row) => row.id === "signed-in");
+  const other = rows.find((row) => row.id === "other");
+  assert.equal(signedIn?.display_name, "Josh");
+  assert.equal(signedIn?.shopify_customer_id, "gid://shopify/Customer/new");
+  assert.equal(other?.shopify_customer_id, null);
+  assert.equal(firstNameFromShopAccount(signedIn?.display_name) === null, false);
+  assert.equal(welcomeFirstName(signedIn?.display_name, "Josh"), "Josh");
 });
