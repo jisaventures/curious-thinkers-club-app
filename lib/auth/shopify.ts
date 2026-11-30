@@ -1,5 +1,5 @@
 import { shopifyConfig } from "@/lib/env";
-import { displayNameSchema } from "@/lib/validators";
+import { firstNameFromShopAccount as storedFirstName } from "@/lib/shopify/name";
 
 /**
  * TODO(shopify-customer-account-api):
@@ -53,8 +53,7 @@ export function locationFromShopifyAddress(country: string | null | undefined) {
 }
 
 export function firstNameFromShopAccount(displayName: string | null | undefined) {
-  const name = displayName?.trim() ?? "";
-  return displayNameSchema.safeParse(name).success ? name : null;
+  return storedFirstName(displayName);
 }
 
 export async function startShopifyCustomerLogin() {

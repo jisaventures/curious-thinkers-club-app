@@ -1,12 +1,18 @@
+import { after } from "next/server";
 import { NextResponse } from "next/server";
+import { siteUrl } from "@/lib/env";
 import { missingShopifyCustomerEnv, shopifyCallbackUrl, shopifyCookieSecure, shopifyCustomerEnv } from "@/lib/shopify/config";
 import { shopifyDiscovery } from "@/lib/shopify/discovery";
 import { codeChallenge, randomUrlSafe } from "@/lib/shopify/pkce";
 import { sealJson } from "@/lib/shopify/seal";
+import { existingShopSession, refreshShopProfile, syncOwnedPacks } from "@/lib/shopify/sync-account";
+import { startTimer } from "@/lib/timing";
 
 export async function GET(request: Request) {
+  const timer = startTimer("login");
   const missing = missingShopifyCustomerEnv();
   if (missing.length) {
+    timer.done();
     return NextResponse.json(
       { error: `Shopify customer sign-in is not configured. Missing ${missing.join(", ")}.` },
       { status: 503 },
@@ -14,11 +20,30 @@ export async function GET(request: Request) {
   }
   const url = new URL(request.url);
   const returnTo = safeReturnTo(url.searchParams.get("returnTo"));
+  const force = url.searchParams.get("force") === "1";
+  if (!force) {
+    const session = await existingShopSession();
+    timer.mark("session");
+    if (session) {
+      const destination = session.adult ? returnTo : "/onboarding";
+      after(() => {
+        void refreshShopProfile(session.accountId).catch((error) => {
+          console.warn(`Shopify name refresh failed (${error instanceof Error ? error.name : "error"}).`);
+        });
+        void syncOwnedPacks(session.accountId, "", false).catch((error) => {
+          console.warn(`Shopify pack refresh failed (${error instanceof Error ? error.name : "error"}).`);
+        });
+      });
+      timer.done();
+      return NextResponse.redirect(`${siteUrl()}${destination}`);
+    }
+  }
   const state = randomUrlSafe(32);
   const nonce = randomUrlSafe(32);
   const verifier = randomUrlSafe(32);
   const env = shopifyCustomerEnv();
   const discovery = await shopifyDiscovery();
+  timer.mark("discovery");
   const authorize = new URL(discovery.authorizationEndpoint);
   authorize.searchParams.set("client_id", env.clientId);
   authorize.searchParams.set("response_type", "code");
@@ -37,10 +62,13 @@ export async function GET(request: Request) {
     path: "/",
     maxAge: 60 * 10,
   });
+  timer.mark("redirect");
+  timer.done();
   return response;
 }
 
 function safeReturnTo(value: string | null) {
-  if (!value || !value.startsWith("/") || value.startsWith("//") || value.includes("\\") || value.includes("://")) return "/my-packs";
+  if (!value || !value.startsWith("/") || value.startsWith("//") || value.includes("\\") || value.includes("://")) return "/club";
+  if (value === "/my-packs" || value.startsWith("/my-packs?")) return "/club";
   return value;
 }

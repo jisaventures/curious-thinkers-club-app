@@ -81,10 +81,8 @@ function must<T>(data: T, error: { message: string } | null, label: string) {
 }
 
 export async function loadDashboard() {
-  const { account } = await requireAdult();
+  const { account, supabase } = await requireAdult();
   if (isDemoMode()) return demoDashboard(account);
-
-  const { supabase } = await requireAdult();
   const [childrenRes, packsRes, ownershipRes, ledgerRes, boardRes, rewardsRes, prizesRes, submissionsRes, sentRes, remindersRes, packSubmissionsRes, bannerRes] =
     await Promise.all([
       supabase.from("children").select("id, nickname, avatar_key, age_years, first_name, gender, avatar_bg, avatar_face, avatar_hair_style, avatar_hair_colour, avatar_glasses, avatar_hat, avatar_skin, avatar_eyes, avatar_shirt, avatar_options, created_at").order("created_at"),
@@ -125,18 +123,20 @@ export async function loadDashboard() {
   const submissions = must(submissionsRes.data, submissionsRes.error, "submissions") ?? [];
 
   const ownedIds = [...owned];
-  const stepsRes = ownedIds.length
-    ? await supabase.from("steps").select("id, pack_id, position, points, title").in("pack_id", ownedIds)
-    : { data: [], error: null };
-  const progressRes = children.length
-    ? await supabase
-        .from("step_progress")
-        .select("id, child_id, step_id, status, completed_at")
-        .in(
-          "child_id",
-          children.map((child) => child.id),
-        )
-    : { data: [], error: null };
+  const [stepsRes, progressRes] = await Promise.all([
+    ownedIds.length
+      ? supabase.from("steps").select("id, pack_id, position, points, title").in("pack_id", ownedIds)
+      : Promise.resolve({ data: [], error: null }),
+    children.length
+      ? supabase
+          .from("step_progress")
+          .select("id, child_id, step_id, status, completed_at")
+          .in(
+            "child_id",
+            children.map((child) => child.id),
+          )
+      : Promise.resolve({ data: [], error: null }),
+  ]);
 
   const steps = must(stepsRes.data, stepsRes.error, "steps") ?? [];
   const progress = must(progressRes.data, progressRes.error, "progress") ?? [];
@@ -347,10 +347,8 @@ export type PackChildView = {
 };
 
 export async function loadPackPage(slug: string, modeRaw?: string, childRaw?: string) {
-  const { account } = await requireAdult();
+  const { account, supabase } = await requireAdult();
   if (isDemoMode()) return demoPackPage(account, slug, modeRaw, childRaw);
-
-  const { supabase } = await requireAdult();
   const { data: pack, error } = await supabase.from("packs").select("*").eq("slug", slug).maybeSingle();
   if (error) throw new Error(error.message);
   if (!pack) notFound();

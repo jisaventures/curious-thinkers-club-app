@@ -27,8 +27,7 @@ function fallback(): ShopifyDiscovery {
   };
 }
 
-export async function shopifyDiscovery(): Promise<ShopifyDiscovery> {
-  if (cached && Date.now() - cached.at < 60 * 60 * 1000) return cached.value;
+async function refreshDiscovery() {
   const { domain } = shopifyCustomerEnv();
   try {
     const headers = { "User-Agent": USER_AGENT, Accept: "application/json" };
@@ -57,6 +56,17 @@ export async function shopifyDiscovery(): Promise<ShopifyDiscovery> {
     console.warn("Shopify discovery failed, using fallback endpoints.", error instanceof Error ? error.message : "unknown");
     return fallback();
   }
+}
+
+export async function shopifyDiscovery(): Promise<ShopifyDiscovery> {
+  if (shopifyCustomerEnv().shopId) {
+    if (!cached || Date.now() - cached.at > 60 * 60 * 1000) {
+      void refreshDiscovery().catch(() => {});
+    }
+    return fallback();
+  }
+  if (cached && Date.now() - cached.at < 60 * 60 * 1000) return cached.value;
+  return refreshDiscovery();
 }
 
 export function shopifyUserAgent() {

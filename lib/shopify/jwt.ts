@@ -13,6 +13,20 @@ export type IdTokenClaims = {
   email_verified?: boolean;
 };
 
+let cachedKeys: { at: number; uri: string; keys: Jwk[] } | null = null;
+
+async function loadKeys(jwksUri: string, force = false) {
+  if (!force && cachedKeys && cachedKeys.uri === jwksUri && Date.now() - cachedKeys.at < 60 * 60 * 1000) return cachedKeys.keys;
+  const response = await fetch(jwksUri, {
+    headers: { "User-Agent": shopifyUserAgent(), Accept: "application/json" },
+    next: { revalidate: 3600 },
+  });
+  if (!response.ok) throw new Error("jwks unavailable");
+  const { keys } = (await response.json()) as { keys?: Jwk[] };
+  cachedKeys = { at: Date.now(), uri: jwksUri, keys: keys ?? [] };
+  return cachedKeys.keys;
+}
+
 function decode(part: string) {
   return JSON.parse(Buffer.from(part, "base64url").toString("utf8")) as Record<string, unknown>;
 }
@@ -22,10 +36,12 @@ export async function verifyIdToken(token: string, jwksUri: string, expected: { 
   if (!headerPart || !payloadPart || !signaturePart) throw new Error("id_token malformed");
   const header = decode(headerPart) as { alg?: string; kid?: string };
   if (header.alg !== "RS256" || !header.kid) throw new Error("id_token algorithm");
-  const response = await fetch(jwksUri, { headers: { "User-Agent": shopifyUserAgent(), Accept: "application/json" } });
-  if (!response.ok) throw new Error("jwks unavailable");
-  const { keys } = (await response.json()) as { keys?: Jwk[] };
-  const jwk = keys?.find((key) => key.kid === header.kid);
+  let keys = await loadKeys(jwksUri);
+  let jwk = keys.find((key) => key.kid === header.kid);
+  if (!jwk) {
+    keys = await loadKeys(jwksUri, true);
+    jwk = keys.find((key) => key.kid === header.kid);
+  }
   if (!jwk) throw new Error("jwks kid");
   const key = createPublicKey({ format: "jwk", key: jwk } as unknown as Parameters<typeof createPublicKey>[0]);
   const verifier = createVerify("RSA-SHA256");

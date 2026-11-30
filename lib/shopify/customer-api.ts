@@ -10,6 +10,18 @@ export type TokenSet = {
   idToken: string;
 };
 
+const BASICS_QUERY = `
+query CtcCustomerBasics {
+  customer {
+    id
+    firstName
+    lastName
+    displayName
+    emailAddress { emailAddress }
+    defaultAddress { firstName lastName }
+  }
+}`;
+
 const CUSTOMER_QUERY = `
 query CtcOwnedPacks($after: String) {
   customer {
@@ -133,6 +145,58 @@ type CustomerPayload = {
     };
   } | null;
 };
+
+export type ShopCustomer = {
+  id: string;
+  firstName?: string | null;
+  lastName?: string | null;
+  displayName?: string | null;
+  emailAddress?: { emailAddress?: string | null } | null;
+  defaultAddress?: { firstName?: string | null; lastName?: string | null } | null;
+};
+
+export async function loadCustomerBasics(accessToken: string) {
+  const data = await customerGraphql<{ customer?: ShopCustomer | null }>(accessToken, BASICS_QUERY);
+  if (!data.customer?.id) throw new ShopifyAuthError("We couldn't read your shop account.", "customer");
+  return data.customer;
+}
+
+async function customerGraphql<T>(accessToken: string, query: string, variables?: Record<string, unknown>) {
+  const discovery = await shopifyDiscovery();
+  let retriedRateLimit = false;
+  for (;;) {
+    const response = await fetch(discovery.graphqlApi, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: accessToken,
+        "User-Agent": shopifyUserAgent(),
+      },
+      body: JSON.stringify({ query, variables }),
+    });
+    if (response.status === 401) throw new ShopifyAuthError("Shop session expired.", "invalid_token");
+    if (response.status === 429) {
+      if (!retriedRateLimit) {
+        retriedRateLimit = true;
+        const retryAfter = Number(response.headers.get("retry-after"));
+        const wait = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 5) : 1;
+        await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+        continue;
+      }
+      throw new ShopifyAuthError("The shop is busy. Your saved packs are still here.", "throttled");
+    }
+    retriedRateLimit = false;
+    if (response.status === 402 || response.status === 423) throw new ShopifyAuthError("The shop is unavailable just now.", "shop_unavailable");
+    if (!response.ok) throw new ShopifyAuthError("We couldn't read your shop account.", `http_${response.status}`);
+    const payload = (await response.json()) as { data?: T; errors?: Array<{ extensions?: { code?: string } }> };
+    if (payload.errors?.length) {
+      const throttled = payload.errors.some((error) => error.extensions?.code === "THROTTLED");
+      console.warn(`Shopify customer query failed (${payload.errors.length} errors).`);
+      throw new ShopifyAuthError(throttled ? "The shop is busy. Your saved packs are still here." : "We couldn't read your shop account.", throttled ? "throttled" : "graphql");
+    }
+    return payload.data ?? ({} as T);
+  }
+}
 
 export async function loadCustomerOrders(accessToken: string) {
   const discovery = await shopifyDiscovery();
