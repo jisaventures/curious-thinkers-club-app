@@ -175,15 +175,73 @@ export type CatalogPackRow = {
   shopify_product_id: string | null;
 };
 
-/** Club pack row for a Shopify pack: slug, then product id, then title. */
+const CLUB_SLUGS: Record<string, string[]> = {
+  "pirate-adventure": ["pirate-adventure", "be-a-pirate-for-the-day"],
+  "ancient-egyptians": ["ancient-egyptians", "be-an-egyptian-explorer"],
+  "knights-and-castles": ["knights-and-castles", "be-a-knight-for-the-day"],
+  "secret-agent-training": ["secret-agent-training", "become-a-spy"],
+  "space-explorers": ["space-explorers", "be-a-space-explorer"],
+};
+
+const CLUB_TITLES: Record<string, string[]> = {
+  "pirate-adventure": ["pirate adventure", "be a pirate for the day"],
+  "ancient-egyptians": ["ancient egyptians", "be an egyptian explorer"],
+  "knights-and-castles": ["knights and castles", "be a knight for the day"],
+  "secret-agent-training": ["secret agent training", "become a spy"],
+  "space-explorers": ["space explorers", "be a space explorer"],
+};
+
+/** Club pack row for a Shopify pack: slug, product id, then the club title. */
 export function catalogPackId(owned: OwnedPack, rows: CatalogPackRow[]) {
-  const catalog = packByHandle(owned.handle);
   const numeric = owned.productId.match(/(\d+)$/)?.[1] ?? "";
-  const title = catalog?.title.trim().toLowerCase() ?? "";
-  const row = rows.find((item) => item.slug === owned.handle)
+  const slugs = new Set([owned.handle, ...(CLUB_SLUGS[owned.handle] ?? [])]);
+  const titles = new Set((CLUB_TITLES[owned.handle] ?? [packByHandle(owned.handle)?.title ?? ""]).map((title) => title.trim().toLowerCase()).filter(Boolean));
+  const row = rows.find((item) => slugs.has(item.slug))
     ?? rows.find((item) => item.shopify_product_id === owned.productId || (numeric !== "" && item.shopify_product_id === numeric))
-    ?? rows.find((item) => title !== "" && item.title?.trim().toLowerCase() === title);
+    ?? rows.find((item) => titles.has(item.title?.trim().toLowerCase() ?? ""));
   return row?.id ?? null;
+}
+
+export function dashboardOwnedPacks(input: {
+  ownership: Array<{ pack_id: string; granted_at?: string | null }>;
+  shopPacks: Array<{ handle: string; product_id: string | null; owned_since?: string | null }>;
+  packs: CatalogPackRow[];
+}) {
+  const byId = new Map<string, string | null>();
+  for (const row of input.ownership) byId.set(row.pack_id, row.granted_at ?? null);
+  for (const row of input.shopPacks) {
+    const packId = catalogPackId({
+      handle: row.handle,
+      productId: row.product_id ?? "",
+      orderName: "",
+      ownedSince: row.owned_since ?? null,
+    }, input.packs);
+    if (!packId || byId.has(packId)) continue;
+    byId.set(packId, row.owned_since ?? null);
+  }
+  return [...byId.entries()].map(([pack_id, granted_at]) => ({ pack_id, granted_at }));
+}
+
+export type GroupOrder = {
+  id: string;
+  name: string;
+  createdAt: string | null;
+  status: string;
+  packs: string[];
+};
+
+/** Order number, date, pack titles and status. No email, address, or price. */
+export function groupOrders(orders: ShopOrder[]): GroupOrder[] {
+  return orders.map((order) => ({
+    id: order.name,
+    name: order.name,
+    createdAt: order.processedAt,
+    status: order.cancelledAt ? "cancelled" : (order.financialStatus ?? "unknown").toLowerCase(),
+    packs: [...new Set(order.lineItems.flatMap((line) => {
+      const pack = packForLine(line);
+      return pack ? [pack.title] : [];
+    }))],
+  }));
 }
 
 /** Counts and unmatched product ids only. Order names and customer details stay out. */

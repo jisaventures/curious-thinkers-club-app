@@ -24,15 +24,9 @@ type Section = "profile" | "orders" | "users" | "activity" | "reports";
 type ClubOrder = {
   id: string;
   name: string;
-  createdAt: string;
-  financialStatus: string;
-  fulfillmentStatus: string;
-  currency: string;
-  total: string;
-  email: string;
-  shippingCountry: string;
-  items: { title: string; quantity: number; price: string }[];
-  shopUrl: string;
+  createdAt: string | null;
+  status: string;
+  packs: string[];
 };
 
 export function GroupView({ data }: { data: DashboardData }) {
@@ -409,10 +403,14 @@ function OrdersSection() {
     fetch("/api/club/orders")
       .then((response) => {
         if (!response.ok) throw new Error("orders");
-        return response.json() as Promise<{ orders: ClubOrder[]; shopAccountUrl?: string }>;
+        return response.json() as Promise<{ orders: ClubOrder[]; shopAccountUrl?: string; signInUrl?: string | null }>;
       })
       .then((body) => {
         if (cancelled) return;
+        if (body.signInUrl) {
+          window.location.assign(body.signInUrl);
+          return;
+        }
         setOrders(body.orders);
         setShopAccountUrl(body.shopAccountUrl ?? "");
       })
@@ -437,7 +435,7 @@ function OrdersSection() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <p className="font-display text-xl text-[#17352A]">{order.name}</p>
-                <p className="text-sm font-semibold text-[#5e7266]">{formatWhen(order.createdAt)} · {money(order.currency, order.total)} · {order.fulfillmentStatus}</p>
+                <p className="text-sm font-semibold text-[#5e7266]">{order.createdAt ? formatWhen(order.createdAt) : "Date not available"} · {order.status}{order.packs.length ? ` · ${order.packs.join(", ")}` : ""}</p>
               </div>
               <Button type="button" variant="white" size="sm" onClick={() => setOpenId(order.id)}>
                 View order
@@ -452,25 +450,17 @@ function OrdersSection() {
             <>
               <DialogTitle>{open.name}</DialogTitle>
               <dl className="mt-4 grid gap-2 text-sm sm:grid-cols-2">
-                <Detail label="Placed" value={formatWhen(open.createdAt)} />
-                <Detail label="Payment" value={open.financialStatus} />
-                <Detail label="Delivery" value={open.fulfillmentStatus} />
-                <Detail label="Total" value={money(open.currency, open.total)} />
-                <Detail label="Ship to" value={open.shippingCountry} />
-                <Detail label="Shop email" value={open.email} />
+                <Detail label="Placed" value={open.createdAt ? formatWhen(open.createdAt) : "Date not available"} />
+                <Detail label="Status" value={open.status} />
               </dl>
               <ul className="mt-4 space-y-2">
-                {open.items.map((item) => (
-                  <li key={item.title} className="flex items-center justify-between gap-3 rounded-2xl bg-[#f6efe2] px-3 py-2 text-sm font-bold text-[#17352A]">
-                    <span>{item.title} × {item.quantity}</span>
-                    <span>{money(open.currency, item.price)}</span>
+                {open.packs.map((title) => (
+                  <li key={title} className="rounded-2xl bg-[#f6efe2] px-3 py-2 text-sm font-bold text-[#17352A]">
+                    {title}
                   </li>
                 ))}
               </ul>
               <div className="mt-4 flex flex-wrap gap-2">
-                <a href={open.shopUrl} target="_blank" rel="noreferrer" data-variant="mustard" data-size="md" className="ctc-button">
-                  Open in Shopify
-                </a>
                 {shopAccountUrl && (
                   <a href={shopAccountUrl} target="_blank" rel="noreferrer" data-variant="white" data-size="md" className="ctc-button">
                     Shopify account
@@ -492,12 +482,6 @@ function Detail({ label, value }: { label: string; value: string }) {
       <dd className="font-bold text-[#17352A]">{value}</dd>
     </div>
   );
-}
-
-function money(currency: string, amount: string) {
-  const value = Number(amount);
-  if (!Number.isFinite(value)) return amount;
-  return new Intl.NumberFormat("en-GB", { style: "currency", currency }).format(value);
 }
 
 function Stat({ label, value }: { label: string; value: string }) {

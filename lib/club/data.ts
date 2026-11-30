@@ -1,12 +1,14 @@
 import "server-only";
 import { cookies } from "next/headers";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { requireAdult } from "@/lib/auth/session";
+import { ShopifyAuthError } from "@/lib/shopify/customer-api";
 import { syncOwnedPacks } from "@/lib/shopify/sync-account";
 import { isDemoMode } from "@/lib/demo/mode";
 import { demoDashboard, demoPackPage } from "@/lib/demo/view";
 import { levelProgress } from "@/lib/levels";
 import { clubPackBanners } from "@/lib/club/banners";
+import { dashboardOwnedPacks } from "@/lib/shopify/ownership";
 import { buildDashboardHome, buildOwnedPacks, groupPackProgress, questsCompletedByGroup } from "@/lib/club/home";
 import { activePromo, bannerFromRow } from "@/lib/club/promo";
 import { catchUpNudge, nextStepPosition } from "@/lib/progress";
@@ -76,6 +78,18 @@ const PACK_ORDER = [
   "be-a-space-explorer",
 ];
 
+async function syncPacksForDashboard(accountId: string, returnTo: string) {
+  try {
+    await syncOwnedPacks(accountId, "", false);
+  } catch (error) {
+    const code = error instanceof ShopifyAuthError ? error.code : error instanceof Error ? error.message : "error";
+    console.warn("[packs] refresh failed", { code });
+    if (error instanceof ShopifyAuthError && error.code === "invalid_token") {
+      redirect(`/auth/shopify/login?force=1&returnTo=${encodeURIComponent(returnTo)}`);
+    }
+  }
+}
+
 function must<T>(data: T, error: { message: string } | null, label: string) {
   if (error) throw new Error(`${label}: ${error.message}`);
   return data;
@@ -84,14 +98,13 @@ function must<T>(data: T, error: { message: string } | null, label: string) {
 export async function loadDashboard() {
   const { account, supabase } = await requireAdult();
   if (isDemoMode()) return demoDashboard(account);
-  await syncOwnedPacks(account.id, "", false).catch((error) => {
-    console.warn("[packs] refresh failed", { code: error instanceof Error ? error.message : "error" });
-  });
-  const [childrenRes, packsRes, ownershipRes, ledgerRes, boardRes, rewardsRes, prizesRes, submissionsRes, sentRes, remindersRes, packSubmissionsRes, bannerRes] =
+  await syncPacksForDashboard(account.id, "/club");
+  const [childrenRes, packsRes, ownershipRes, shopOwnedRes, ledgerRes, boardRes, rewardsRes, prizesRes, submissionsRes, sentRes, remindersRes, packSubmissionsRes, bannerRes] =
     await Promise.all([
       supabase.from("children").select("id, nickname, avatar_key, age_years, first_name, gender, avatar_bg, avatar_face, avatar_hair_style, avatar_hair_colour, avatar_glasses, avatar_hat, avatar_skin, avatar_eyes, avatar_shirt, avatar_options, created_at").order("created_at"),
       supabase.from("packs").select("*").or("published.eq.true,upcoming.eq.true"),
       supabase.from("pack_ownership").select("pack_id, granted_at").eq("account_id", account.id),
+      supabase.from("shopify_owned_packs").select("handle, product_id, owned_since").eq("account_id", account.id).eq("status", "owned"),
       supabase.from("points_ledger").select("child_id, amount, reason, ref_id"),
       supabase.rpc("leaderboard_month"),
       supabase.from("reward_codes").select("*").order("min_points", { ascending: false }),
@@ -119,7 +132,18 @@ export async function loadDashboard() {
       page_count?: number | null;
     }
   >;
-  const owned = new Set((must(ownershipRes.data, ownershipRes.error, "ownership") ?? []).map((row) => row.pack_id));
+  if (shopOwnedRes.error) console.warn("[packs] shop packs read failed", { code: shopOwnedRes.error.code });
+  const linked = dashboardOwnedPacks({
+    ownership: must(ownershipRes.data, ownershipRes.error, "ownership") ?? [],
+    shopPacks: shopOwnedRes.error ? [] : shopOwnedRes.data ?? [],
+    packs: packs.map((pack) => ({
+      id: pack.id,
+      slug: pack.slug,
+      title: pack.title,
+      shopify_product_id: "shopify_product_id" in pack ? (pack.shopify_product_id as string | null) : null,
+    })),
+  });
+  const owned = new Set(linked.map((row) => row.pack_id));
   const ledger = must(ledgerRes.data, ledgerRes.error, "points") ?? [];
   const leaderboard = must(boardRes.data, boardRes.error, "leaderboard") ?? [];
   const rewards = must(rewardsRes.data, rewardsRes.error, "rewards") ?? [];
@@ -249,7 +273,7 @@ export async function loadDashboard() {
     banners: clubPackBanners({
       packs,
       steps: steps as Array<{ id: string; pack_id: string; position: number; title: string }>,
-      owned: (ownershipRes.data ?? []) as Array<{ pack_id: string; granted_at?: string | null }>,
+      owned: linked,
       progress: progress as Array<{ child_id: string; step_id: string; status: string; completed_at?: string | null }>,
       childIds: children.map((child) => child.id),
     }),
@@ -299,9 +323,9 @@ export async function loadDashboard() {
         steps,
         progress,
         childIds: children.map((child) => child.id),
-        purchases: ((ownershipRes.data ?? []) as Array<{ pack_id: string; granted_at?: string | null }>).map((row) => ({
+        purchases: linked.map((row) => ({
           packId: row.pack_id,
-          grantedAt: row.granted_at ?? null,
+          grantedAt: row.granted_at,
         })),
         submissions: (packSubmissionsRes.data ?? []).map((row) => ({
           packId: row.pack_id ? String(row.pack_id) : null,
@@ -353,9 +377,7 @@ export type PackChildView = {
 export async function loadPackPage(slug: string, modeRaw?: string, childRaw?: string) {
   const { account, supabase } = await requireAdult();
   if (isDemoMode()) return demoPackPage(account, slug, modeRaw, childRaw);
-  await syncOwnedPacks(account.id, "", false).catch((error) => {
-    console.warn("[packs] refresh failed", { code: error instanceof Error ? error.message : "error" });
-  });
+  await syncPacksForDashboard(account.id, `/club/packs/${slug}`);
   const { data: pack, error } = await supabase.from("packs").select("*").eq("slug", slug).maybeSingle();
   if (error) throw new Error(error.message);
   if (!pack) notFound();

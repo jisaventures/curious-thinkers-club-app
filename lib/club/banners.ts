@@ -48,8 +48,7 @@ export function clubPackBanners(input: {
   for (const pack of input.packs) {
     if (!ownedAt.has(pack.id)) continue;
     const steps = input.steps.filter((step) => step.pack_id === pack.id).sort((a, b) => a.position - b.position);
-    const total = steps.length || pack.step_count;
-    if (!total) continue;
+    const total = Math.max(steps.length || pack.step_count, 1);
     const stepIds = new Set(steps.map((step) => step.id));
     const doneByChild = new Map<string, Set<string>>();
     let lastActivity = "";
