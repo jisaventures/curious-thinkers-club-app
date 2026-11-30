@@ -4,7 +4,7 @@ import { currentAuthUser } from "@/lib/supabase/current-user";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { shopifyCustomerEnv } from "@/lib/shopify/config";
-import { loadCustomerBasics, loadCustomerOrders, refreshAccessToken, ShopifyAuthError, type ShopCustomer, type TokenSet } from "@/lib/shopify/customer-api";
+import { applyNameFallbacks, loadCustomerCore, loadCustomerNameFallbacks, loadCustomerOrders, refreshAccessToken, ShopifyAuthError, type ShopCustomer, type TokenSet } from "@/lib/shopify/customer-api";
 import { packByHandle } from "@/lib/shopify/catalog";
 import { pickFirstName, type ShopName } from "@/lib/shopify/name";
 import { mapOwnedPacks, mapProcessingPacks } from "@/lib/shopify/ownership";
@@ -68,21 +68,40 @@ function nameToStore(customer: ShopCustomer, existingName: string | null | undef
   return { write: existing !== picked.name, name: picked.name, source: picked.source, changed: existing !== picked.name };
 }
 
+export async function needsRelink(accountId: string) {
+  const admin = createAdminClient();
+  const shopId = shopifyCustomerEnv().shopId;
+  const sessionRes = await admin.from("shopify_customer_sessions").select("shop_id, customer_gid").eq("account_id", accountId).maybeSingle();
+  const missingShopColumn = logDb("session select", sessionRes.error);
+  if (missingShopColumn && sessionRes.error?.code === "42703") return false;
+  if (!sessionRes.data) return true;
+  if (!sessionRes.data.shop_id || sessionRes.data.shop_id !== shopId) return true;
+  const accountRes = await admin.from("accounts").select("shopify_customer_id").eq("id", accountId).maybeSingle();
+  logDb("accounts select", accountRes.error);
+  if (accountRes.data?.shopify_customer_id && sessionRes.data.customer_gid !== accountRes.data.shopify_customer_id) return true;
+  try {
+    await accessTokenFor(accountId);
+    return false;
+  } catch (error) {
+    if (error instanceof ShopifyAuthError && (error.code === "invalid_token" || error.code === "invalid_grant" || error.code.startsWith("http_4"))) return true;
+    return false;
+  }
+}
+
 export async function existingShopSession() {
   const supabase = await createClient();
   const user = await currentAuthUser(supabase);
   if (!user) return null;
+  if (await needsRelink(user.id)) return null;
   const admin = createAdminClient();
-  const [shop, account] = await Promise.all([
-    admin.from("shopify_customer_sessions").select("account_id").eq("account_id", user.id).maybeSingle(),
-    admin.from("accounts").select("is_adult_confirmed").eq("id", user.id).maybeSingle(),
-  ]);
-  if (!shop.data) return null;
+  const account = await admin.from("accounts").select("is_adult_confirmed").eq("id", user.id).maybeSingle();
+  logDb("accounts select", account.error);
   return { accountId: user.id, adult: Boolean(account.data?.is_adult_confirmed) };
 }
 
 export async function establishShopSession(input: { tokens: TokenSet; sub: string; email: string }) {
-  const customer = await loadCustomerBasics(input.tokens.accessToken);
+  const core = await loadCustomerCore(input.tokens.accessToken);
+  const customer = core.customer;
   const customerGid = customer.id;
   const admin = createAdminClient();
   const existingRes = await admin.from("accounts").select("id, email, display_name, is_adult_confirmed").eq("shopify_customer_id", customerGid).maybeSingle();
@@ -121,7 +140,7 @@ export async function establishShopSession(input: { tokens: TokenSet; sub: strin
     admin.auth.admin.generateLink({ type: "magiclink", email }),
   ]);
   logDb("accounts update", updated.error);
-  console.info(`[profile] refreshed source=${decision.source} changed=${decision.changed} ms=0`);
+  console.info(`[profile] refreshed source=${decision.source} changed=${decision.changed} coreOk=true fallbackOk=false`);
 
   const tokenHash = link.data.properties?.hashed_token;
   if (!tokenHash) throw new ShopifyAuthError("We couldn't open your club account.", "session");
@@ -131,8 +150,7 @@ export async function establishShopSession(input: { tokens: TokenSet; sub: strin
   return { accountId, adult };
 }
 
-export async function refreshShopProfile(accountId: string, options: { maxAgeMs?: number } = {}) {
-  const started = Date.now();
+export async function refreshShopProfile(accountId: string, options: { maxAgeMs?: number; coreOnly?: boolean } = {}) {
   const timer = startTimer("profile");
   const maxAge = options.maxAgeMs ?? PROFILE_GAP_MS;
   const admin = createAdminClient();
@@ -156,7 +174,14 @@ export async function refreshShopProfile(accountId: string, options: { maxAgeMs?
   }
   const { accessToken } = await accessTokenFor(accountId);
   timer.mark("token");
-  const customer = await loadCustomerBasics(accessToken);
+  const core = await loadCustomerCore(accessToken);
+  let customer = core.customer;
+  let fallbackOk = true;
+  if (!options.coreOnly && !customer.firstName?.trim()) {
+    const fallback = await loadCustomerNameFallbacks(accessToken);
+    fallbackOk = fallback.ok;
+    customer = applyNameFallbacks(customer, fallback.ok ? fallback.customer : null);
+  }
   timer.mark("shopify");
   const accountRes = await admin.from("accounts").select("display_name, email, is_adult_confirmed").eq("id", accountId).maybeSingle();
   logDb("accounts select", accountRes.error);
@@ -174,7 +199,7 @@ export async function refreshShopProfile(accountId: string, options: { maxAgeMs?
   logDb("accounts update", updated.error);
   const marked = await admin.from("shopify_customer_sessions").update({ profile_synced_at: new Date().toISOString() }).eq("account_id", accountId);
   logDb("profile stamp", marked.error);
-  console.info(`[profile] refreshed source=${decision.source} changed=${decision.changed} ms=${Date.now() - started}`);
+  console.info(`[profile] refreshed source=${decision.source} changed=${decision.changed} coreOk=true fallbackOk=${fallbackOk}`);
   timer.mark("save");
   timer.done();
   return { refreshed: true as const, source: decision.source, changed: decision.changed };
@@ -332,6 +357,7 @@ async function saveTokens(accountId: string, customerGid: string, sub: string, t
     refresh_token: seal(tokens.refreshToken),
     id_token: seal(tokens.idToken),
     updated_at: new Date().toISOString(),
+    shop_id: shopifyCustomerEnv().shopId || null,
     ...(stampProfile ? { profile_synced_at: new Date().toISOString() } : {}),
   });
   logDb("save tokens", saved.error);

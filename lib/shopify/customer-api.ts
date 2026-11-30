@@ -1,7 +1,10 @@
 import "server-only";
 import { shopifyCallbackUrl, shopifyCustomerEnv } from "@/lib/shopify/config";
-import { shopifyDiscovery, shopifyUserAgent, type ShopifyDiscovery } from "@/lib/shopify/discovery";
+import { shopifyDiscovery, shopifyGraphqlApi, shopifyUserAgent, type ShopifyDiscovery } from "@/lib/shopify/discovery";
+import { applyNameFallbacks, customerGraphql as postCustomerGraphql, interpretCustomerHttp, ShopifyAuthError, type GraphqlResult, type SafeGraphqlError, type ShopCustomer } from "@/lib/shopify/graphql-result";
 import type { ShopOrder } from "@/lib/shopify/ownership";
+
+export { applyNameFallbacks, interpretCustomerHttp, ShopifyAuthError, type GraphqlResult, type SafeGraphqlError, type ShopCustomer };
 
 export type TokenSet = {
   accessToken: string;
@@ -10,18 +13,27 @@ export type TokenSet = {
   idToken: string;
 };
 
-const BASICS_QUERY = `
-query CtcCustomerBasics {
+const CORE_QUERY = `
+query CtcCustomerCore {
   customer {
     id
     firstName
     lastName
     displayName
     emailAddress { emailAddress }
-    defaultAddress { firstName lastName }
-    addresses(first: 5) { nodes { firstName lastName } }
+  }
+}`;
+
+const FALLBACK_QUERY = `
+query CtcCustomerNameFallbacks {
+  customer {
+    defaultAddress { firstName }
+    addresses(first: 5) { nodes { firstName } }
     orders(first: 5, sortKey: PROCESSED_AT, reverse: true) {
-      nodes { billingAddress { firstName lastName } shippingAddress { firstName lastName } }
+      nodes {
+        billingAddress { firstName }
+        shippingAddress { firstName }
+      }
     }
   }
 }`;
@@ -73,15 +85,6 @@ function tokenHeaders(discovery: ShopifyDiscovery) {
     Origin: shopifyCustomerEnv().appBaseUrl,
     Accept: "application/json",
   };
-}
-
-export class ShopifyAuthError extends Error {
-  constructor(
-    message: string,
-    readonly code: string,
-  ) {
-    super(message);
-  }
 }
 
 async function readTokenError(response: Response) {
@@ -150,103 +153,42 @@ type CustomerPayload = {
   } | null;
 };
 
-export type ShopCustomer = {
-  id: string;
-  firstName?: string | null;
-  lastName?: string | null;
-  displayName?: string | null;
-  emailAddress?: { emailAddress?: string | null } | null;
-  defaultAddress?: { firstName?: string | null; lastName?: string | null } | null;
-  addresses?: { nodes?: Array<{ firstName?: string | null; lastName?: string | null } | null> | null } | null;
-  orders?: {
-    nodes?: Array<{
-      billingAddress?: { firstName?: string | null; lastName?: string | null } | null;
-      shippingAddress?: { firstName?: string | null; lastName?: string | null } | null;
-    } | null> | null;
-  } | null;
-};
-
-export async function loadCustomerBasics(accessToken: string) {
-  const data = await customerGraphql<{ customer?: ShopCustomer | null }>(accessToken, BASICS_QUERY);
-  if (!data.customer?.id) throw new ShopifyAuthError("We couldn't read your shop account.", "customer");
-  return data.customer;
+export async function loadCustomerCore(accessToken: string) {
+  const result = await customerGraphql<{ customer?: ShopCustomer | null }>(accessToken, CORE_QUERY, undefined, "CtcCustomerCore");
+  if (!result.data.customer?.id) throw new ShopifyAuthError("We couldn't read your shop account.", "customer");
+  return { ...result, customer: result.data.customer };
 }
 
-async function customerGraphql<T>(accessToken: string, query: string, variables?: Record<string, unknown>) {
-  const discovery = await shopifyDiscovery();
-  let retriedRateLimit = false;
-  for (;;) {
-    const response = await fetch(discovery.graphqlApi, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: accessToken,
-        "User-Agent": shopifyUserAgent(),
-      },
-      body: JSON.stringify({ query, variables }),
-    });
-    if (response.status === 401) throw new ShopifyAuthError("Shop session expired.", "invalid_token");
-    if (response.status === 429) {
-      if (!retriedRateLimit) {
-        retriedRateLimit = true;
-        const retryAfter = Number(response.headers.get("retry-after"));
-        const wait = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 5) : 1;
-        await new Promise((resolve) => setTimeout(resolve, wait * 1000));
-        continue;
-      }
-      throw new ShopifyAuthError("The shop is busy. Your saved packs are still here.", "throttled");
-    }
-    retriedRateLimit = false;
-    if (response.status === 402 || response.status === 423) throw new ShopifyAuthError("The shop is unavailable just now.", "shop_unavailable");
-    if (!response.ok) throw new ShopifyAuthError("We couldn't read your shop account.", `http_${response.status}`);
-    const payload = (await response.json()) as { data?: T; errors?: Array<{ extensions?: { code?: string } }> };
-    if (payload.errors?.length) {
-      const throttled = payload.errors.some((error) => error.extensions?.code === "THROTTLED");
-      console.warn(`Shopify customer query failed (${payload.errors.length} errors).`);
-      throw new ShopifyAuthError(throttled ? "The shop is busy. Your saved packs are still here." : "We couldn't read your shop account.", throttled ? "throttled" : "graphql");
-    }
-    return payload.data ?? ({} as T);
+export async function loadCustomerNameFallbacks(accessToken: string) {
+  try {
+    const result = await customerGraphql<{ customer?: ShopCustomer | null }>(accessToken, FALLBACK_QUERY, undefined, "CtcCustomerNameFallbacks");
+    return { ok: true as const, customer: result.data.customer ?? null, errors: result.errors, httpStatus: result.httpStatus };
+  } catch (error) {
+    const code = error instanceof ShopifyAuthError ? error.code : "graphql";
+    return { ok: false as const, customer: null, errors: [{ code, path: "customer" }], httpStatus: code === "invalid_token" ? 401 : 0 };
   }
 }
 
+export async function loadCustomerBasics(accessToken: string) {
+  const core = await loadCustomerCore(accessToken);
+  if (core.customer.firstName?.trim()) return core.customer;
+  const fallback = await loadCustomerNameFallbacks(accessToken);
+  return applyNameFallbacks(core.customer, fallback.ok ? fallback.customer : null);
+}
+
+export async function customerGraphql<T>(accessToken: string, query: string, variables?: Record<string, unknown>, queryName = "customer") {
+  const endpoint = await shopifyGraphqlApi();
+  return postCustomerGraphql<T>(endpoint.url, accessToken, query, variables, queryName);
+}
+
 export async function loadCustomerOrders(accessToken: string) {
-  const discovery = await shopifyDiscovery();
   const orders: ShopOrder[] = [];
   let customer: CustomerPayload["customer"] = null;
   let after: string | null = null;
-  let retriedRateLimit = false;
   do {
-    const response = await fetch(discovery.graphqlApi, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: accessToken,
-        "User-Agent": shopifyUserAgent(),
-      },
-      body: JSON.stringify({ query: CUSTOMER_QUERY, variables: { after } }),
-    });
-    if (response.status === 401) throw new ShopifyAuthError("Shop session expired.", "invalid_token");
-    if (response.status === 429) {
-      if (!retriedRateLimit) {
-        retriedRateLimit = true;
-        const retryAfter = Number(response.headers.get("retry-after"));
-        const wait = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 5) : 1;
-        await new Promise((resolve) => setTimeout(resolve, wait * 1000));
-        continue;
-      }
-      throw new ShopifyAuthError("The shop is busy. Your saved packs are still here.", "throttled");
-    }
-    retriedRateLimit = false;
-    if (response.status === 402 || response.status === 423) throw new ShopifyAuthError("The shop is unavailable just now.", "shop_unavailable");
-    if (!response.ok) throw new ShopifyAuthError("We couldn't read your packs.", `http_${response.status}`);
-    const payload = (await response.json()) as { data?: CustomerPayload; errors?: Array<{ message?: string; extensions?: { code?: string } }> };
-    if (payload.errors?.length) {
-      const throttled = payload.errors.some((error) => error.extensions?.code === "THROTTLED");
-      console.warn(`Shopify customer query CtcOwnedPacks failed (${payload.errors.length} errors).`);
-      throw new ShopifyAuthError(throttled ? "The shop is busy. Your saved packs are still here." : "We couldn't read your packs.", throttled ? "throttled" : "graphql");
-    }
-    customer = payload.data?.customer ?? customer;
-    const page = payload.data?.customer?.orders;
+    const result: GraphqlResult<CustomerPayload> = await customerGraphql<CustomerPayload>(accessToken, CUSTOMER_QUERY, { after }, "CtcOwnedPacks");
+    customer = result.data.customer ?? customer;
+    const page = result.data.customer?.orders;
     for (const node of page?.nodes ?? []) {
       orders.push({
         name: node.name,
