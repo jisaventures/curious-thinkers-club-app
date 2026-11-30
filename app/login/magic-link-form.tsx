@@ -1,38 +1,6 @@
 "use client";
 
-import { useActionState } from "react";
-import { requestMagicLink, requestShopLogin } from "@/app/login/actions";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-
-export function MagicLinkForm({ showShop }: { showShop: boolean }) {
-  const [state, action, pending] = useActionState(requestMagicLink, null);
-  const [shopState, shopAction, shopPending] = useActionState(requestShopLogin, null);
-
-  return (
-    <div className="space-y-4">
-      <form action={action} className="space-y-3">
-        <div className="space-y-2">
-          <Label htmlFor="email">Email</Label>
-          <Input id="email" name="email" type="email" autoComplete="email" required placeholder="you@example.com" />
-        </div>
-        <Button type="submit" disabled={pending} className="w-full" size="lg">
-          {pending ? "Sending…" : "Email me a sign-in link"}
-        </Button>
-        {state && <p className="text-sm font-bold text-[#1e4d3a]">{state.message}</p>}
-      </form>
-      {showShop && (
-        <form action={shopAction}>
-          <Button type="submit" variant="outline" className="w-full" disabled={shopPending}>
-            Continue with the Curious Thinkers shop
-          </Button>
-          {shopState && <p className="mt-2 text-sm text-[#5e7266]">{shopState.message}</p>}
-        </form>
-      )}
-    </div>
-  );
-}
 
 export function DemoLogin() {
   return (

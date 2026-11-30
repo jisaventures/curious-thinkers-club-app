@@ -1,8 +1,11 @@
 import { NextResponse } from "next/server";
-import { siteUrl } from "@/lib/env";
+import { authProvider, siteUrl } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
 
 export async function GET(request: Request) {
+  if (authProvider() === "shopify") {
+    return NextResponse.redirect(`${siteUrl()}/login`);
+  }
   const url = new URL(request.url);
   const code = url.searchParams.get("code");
   const tokenHash = url.searchParams.get("token_hash");

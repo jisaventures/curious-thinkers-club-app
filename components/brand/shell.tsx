@@ -12,6 +12,7 @@ export function AppShell({
   hideShop: _hideShop = false,
   centered = false,
   onboarding = false,
+  loginPage = false,
   variant = "marketing",
 }: {
   account: AccountRecord | null;
@@ -19,6 +20,7 @@ export function AppShell({
   hideShop?: boolean;
   centered?: boolean;
   onboarding?: boolean;
+  loginPage?: boolean;
   variant?: "marketing" | "parent";
 }) {
   void _hideShop;
@@ -37,12 +39,16 @@ export function AppShell({
     : "mx-auto w-full max-w-none px-3 py-3 sm:px-4 sm:py-4 lg:px-6 lg:py-5";
   return (
     <div className={`flex min-h-svh flex-col ${onboarding ? "onboarding-zoom" : ""}`}>
-      <SiteHeader account={account} shop={shop} centered={centered} onboarding={onboarding} />
+      <SiteHeader account={account} shop={shop} centered={centered} onboarding={onboarding} hideLogin={loginPage} />
+      {loginPage ? (
+        <main className="flex flex-1 items-center justify-center bg-[#FDF8EE] px-5 py-10">{children}</main>
+      ) : (
       <div className={frame}>
         <div className="min-w-0 rounded-[28px] border border-white/80 bg-[#fffdf8] shadow-[0_24px_70px_rgba(30,77,58,0.08)]">
           <div className={centered ? "px-3 pt-9 pb-8 sm:px-5 md:px-7" : "px-3 pb-6 sm:px-5 md:px-7 md:pb-8"}>{children}</div>
         </div>
       </div>
+      )}
       {isDemoMode() && <DemoModeMenu />}
     </div>
   );
@@ -114,11 +120,13 @@ function SiteHeader({
   shop,
   centered,
   onboarding,
+  hideLogin,
 }: {
   account: AccountRecord | null;
   shop: string;
   centered: boolean;
   onboarding: boolean;
+  hideLogin: boolean;
 }) {
   const row = centered ? "mx-auto w-full max-w-6xl px-3 sm:px-4" : "w-full px-3 sm:px-4 lg:px-6";
   return (
@@ -143,9 +151,11 @@ function SiteHeader({
             <a href={shop} className="font-sans text-base font-semibold text-club no-underline hover:underline">
               Free pack
             </a>
+            {!hideLogin && (
             <Link href={account ? "/club" : "/login"} className="font-sans text-base font-semibold text-club no-underline hover:underline">
               Club login
             </Link>
+            )}
             {account?.role === "admin" && (
               <Link href="/admin" className="font-sans text-base font-semibold text-club no-underline hover:underline">
                 Admin
@@ -163,9 +173,11 @@ function SiteHeader({
               <a href={shop} className="block rounded-xl px-3 py-2 font-sans text-sm font-semibold text-club no-underline hover:underline">
                 Shop the packs
               </a>
+              {!hideLogin && (
               <Link href={account ? "/club" : "/login"} className="block rounded-xl px-3 py-2 font-sans text-sm font-semibold text-club no-underline hover:underline">
                 Club login
               </Link>
+              )}
               {account && (
                 <Link href="/club/children" className="block rounded-xl px-3 py-2 font-sans text-sm font-semibold text-club no-underline hover:underline">
                   Children
