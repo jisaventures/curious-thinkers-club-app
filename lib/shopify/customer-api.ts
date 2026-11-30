@@ -19,6 +19,10 @@ query CtcCustomerBasics {
     displayName
     emailAddress { emailAddress }
     defaultAddress { firstName lastName }
+    addresses(first: 5) { nodes { firstName lastName } }
+    orders(first: 5, sortKey: PROCESSED_AT, reverse: true) {
+      nodes { billingAddress { firstName lastName } shippingAddress { firstName lastName } }
+    }
   }
 }`;
 
@@ -153,6 +157,13 @@ export type ShopCustomer = {
   displayName?: string | null;
   emailAddress?: { emailAddress?: string | null } | null;
   defaultAddress?: { firstName?: string | null; lastName?: string | null } | null;
+  addresses?: { nodes?: Array<{ firstName?: string | null; lastName?: string | null } | null> | null } | null;
+  orders?: {
+    nodes?: Array<{
+      billingAddress?: { firstName?: string | null; lastName?: string | null } | null;
+      shippingAddress?: { firstName?: string | null; lastName?: string | null } | null;
+    } | null> | null;
+  } | null;
 };
 
 export async function loadCustomerBasics(accessToken: string) {

@@ -2,6 +2,7 @@ import { after } from "next/server";
 import { AppShell } from "@/components/brand/shell";
 import { requireAdult } from "@/lib/auth/session";
 import { isDemoMode } from "@/lib/demo/mode";
+import { ShopifyAuthError } from "@/lib/shopify/customer-api";
 import { refreshShopProfile } from "@/lib/shopify/sync-account";
 
 export const dynamic = "force-dynamic";
@@ -11,7 +12,8 @@ export default async function ParentLayout({ children }: { children: React.React
   if (!isDemoMode()) {
     after(() => {
       void refreshShopProfile(account.id).catch((error) => {
-        console.warn(`Shopify name refresh failed (${error instanceof Error ? error.name : "error"}).`);
+        const code = error instanceof ShopifyAuthError ? error.code : error instanceof Error ? error.message : "error";
+        console.warn("[profile] refresh failed", { code });
       });
     });
   }
