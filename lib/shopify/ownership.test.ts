@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mapOwnedPacks, type ShopOrder } from "./ownership.ts";
 
-const pirate = "gid://shopify/Product/15516581822538";
-const free = "gid://shopify/Product/15519649628234";
-const workbook = "gid://shopify/Product/15514454655050";
-const donation = "gid://shopify/Product/15520576536650";
+const pirate = "gid://shopify/Product/16749176979847";
+const free = "gid://shopify/Product/16749174817159";
+const workbook = "gid://shopify/Product/16749176521095";
+const donation = "gid://shopify/Product/16749174784391";
 const unknown = "gid://shopify/Product/999";
 
 function order(partial: Partial<ShopOrder> & Pick<ShopOrder, "name" | "financialStatus" | "lineItems">): ShopOrder {
@@ -61,6 +61,28 @@ test("a pending order is not unlocked", () => {
   const owned = mapOwnedPacks([
     order({ name: "#wait", financialStatus: "PENDING", lineItems: [{ productId: pirate, productType: "Questbook", refundableQuantity: 1 }] }),
     order({ name: "#hold", financialStatus: "AUTHORIZED", lineItems: [{ productId: free, productType: "Free Questbook", refundableQuantity: 1 }] }),
+  ]);
+  assert.equal(owned.length, 0);
+});
+
+test("a product handle unlocks the pack even when the product id is from an older store", () => {
+  const owned = mapOwnedPacks([
+    order({
+      name: "#move",
+      financialStatus: "PAID",
+      lineItems: [{ handle: "pirate-adventure", productId: "gid://shopify/Product/1", productType: "Questbook", refundableQuantity: 1 }],
+    }),
+  ]);
+  assert.deepEqual(owned.map((pack) => pack.handle), ["pirate-adventure"]);
+});
+
+test("a workbook handle is never a pack, even when the product id is a questbook", () => {
+  const owned = mapOwnedPacks([
+    order({
+      name: "#book",
+      financialStatus: "PAID",
+      lineItems: [{ handle: "printed-a4-workbook", productId: pirate, productType: "Questbook", refundableQuantity: 1 }],
+    }),
   ]);
   assert.equal(owned.length, 0);
 });

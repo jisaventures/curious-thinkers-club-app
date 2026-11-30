@@ -16,8 +16,8 @@ Owned packs are read from `shopify_owned_packs`, not from Shopify on every page.
 ## Environment
 
 ```
-SHOPIFY_SHOP_DOMAIN=curious-thinkers-club.myshopify.com
-SHOPIFY_SHOP_ID=79022587978
+SHOPIFY_SHOP_DOMAIN=czthzf-tx.myshopify.com
+SHOPIFY_SHOP_ID=112645734791
 SHOPIFY_CUSTOMER_CLIENT_ID=
 SHOPIFY_CUSTOMER_CLIENT_SECRET=
 APP_BASE_URL=https://app.curiousthinkersclub.org
@@ -36,8 +36,8 @@ The app is Next.js with a Supabase Postgres database and Supabase Storage. Host 
 2. Set these environment variables for Production (never commit the real values):
 
 ```
-SHOPIFY_SHOP_DOMAIN=curious-thinkers-club.myshopify.com
-SHOPIFY_SHOP_ID=79022587978
+SHOPIFY_SHOP_DOMAIN=czthzf-tx.myshopify.com
+SHOPIFY_SHOP_ID=112645734791
 SHOPIFY_CUSTOMER_CLIENT_ID=
 SHOPIFY_CUSTOMER_CLIENT_SECRET=
 APP_BASE_URL=https://app.curiousthinkersclub.org
@@ -64,4 +64,4 @@ Shopify will not call back to localhost. Test sign-in on the deployed site. A lo
 
 ## Packs
 
-A line item unlocks a pack only when the order is not cancelled, payment is `PAID`, `PARTIALLY_PAID`, or `PARTIALLY_REFUNDED` (and the line still has a refundable quantity), and the product is one of the Questbook handles in `lib/shopify/catalog.ts`. Printed workbooks and donations are never packs. Each handle is owned once.
+A line item unlocks a pack only when the order is not cancelled, payment is `PAID`, `PARTIALLY_PAID`, or `PARTIALLY_REFUNDED` (and the line still has a refundable quantity), and the product is one of the Questbook handles in `lib/shopify/catalog.ts`. The product handle is checked first. The Shopify product id is used only when the handle is missing or not one of those packs. Printed workbooks and donations are never packs. Each handle is owned once. The shop domain and shop id come from `SHOPIFY_SHOP_DOMAIN` and `SHOPIFY_SHOP_ID`.
