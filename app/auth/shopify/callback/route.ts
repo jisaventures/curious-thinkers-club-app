@@ -8,6 +8,7 @@ import { verifyIdToken } from "@/lib/shopify/jwt";
 import { safeEqual } from "@/lib/shopify/pkce";
 import { openJson } from "@/lib/shopify/seal";
 import { establishShopSession } from "@/lib/shopify/sync-account";
+import { startTimer } from "@/lib/timing";
 
 type Pkce = { state: string; nonce: string; verifier: string; returnTo: string; exp: number };
 
@@ -29,15 +30,20 @@ export async function GET(request: Request) {
       { status: 400, headers: { "content-type": "text/html; charset=utf-8" } },
     );
   }
+  const timer = startTimer("callback");
   try {
     const tokens = await exchangeAuthorizationCode(code, stored.verifier);
+    timer.mark("token");
     const discovery = await shopifyDiscovery();
+    timer.mark("discovery");
     const claims = await verifyIdToken(tokens.idToken, discovery.jwksUri, {
       issuer: discovery.issuer,
       clientId: shopifyCustomerEnv().clientId,
       nonce: stored.nonce,
     });
+    timer.mark("jwks");
     if (!claims.email || claims.email_verified === false) {
+      timer.done();
       return NextResponse.redirect(`${siteUrl()}/auth/shopify/error?reason=email`);
     }
     const session = await establishShopSession({
@@ -45,9 +51,11 @@ export async function GET(request: Request) {
       sub: claims.sub ?? "",
       email: claims.email,
     });
+    timer.mark("session");
     const next = session.adult ? stored.returnTo || "/my-packs" : "/onboarding";
     const response = NextResponse.redirect(`${siteUrl()}${next.startsWith("/") ? next : "/my-packs"}`);
     response.cookies.set("ctc_shopify_pkce", "", { path: "/", maxAge: 0 });
+    timer.done();
     return response;
   } catch (caught) {
     const codeName = caught instanceof ShopifyAuthError ? caught.code : "token";

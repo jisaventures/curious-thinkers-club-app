@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { isDemoMode } from "@/lib/demo/mode";
 import { demoAccountFromCookie } from "@/lib/demo/view";
 import { createClient } from "@/lib/supabase/server";
+import { startTimer } from "@/lib/timing";
 
 export type AccountRecord = {
   id: string;
@@ -22,13 +23,16 @@ export type AccountRecord = {
 };
 
 export async function requireUser() {
+  const timer = startTimer("requireUser");
   if (isDemoMode()) {
     const jar = await cookies();
     if (jar.get("ctc_demo_signed_out")?.value === "1") {
+      timer.done();
       return { supabase: null, user: null, account: null as AccountRecord | null };
     }
     const account = demoAccountFromCookie(jar.get("ctc_demo_persona")?.value);
     if (!account) {
+      timer.done();
       return { supabase: null, user: null, account: null as AccountRecord | null };
     }
     const unavailable = new Proxy(
@@ -39,6 +43,8 @@ export async function requireUser() {
         },
       },
     ) as Awaited<ReturnType<typeof createClient>>;
+    timer.mark("demo");
+    timer.done();
     return {
       supabase: unavailable,
       user: { id: account.id, email: account.email },
@@ -50,8 +56,10 @@ export async function requireUser() {
   const {
     data: { user },
   } = await supabase.auth.getUser();
+  timer.mark("auth");
 
   if (!user) {
+    timer.done();
     return { supabase, user: null, account: null as AccountRecord | null };
   }
 
@@ -61,8 +69,10 @@ export async function requireUser() {
     .eq("id", user.id)
     .maybeSingle();
 
+  timer.mark("account");
   if (error) throw new Error(error.message);
 
+  timer.done();
   return {
     supabase,
     user,

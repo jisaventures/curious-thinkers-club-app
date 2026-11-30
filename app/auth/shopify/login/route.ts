@@ -3,10 +3,13 @@ import { missingShopifyCustomerEnv, shopifyCallbackUrl, shopifyCookieSecure, sho
 import { shopifyDiscovery } from "@/lib/shopify/discovery";
 import { codeChallenge, randomUrlSafe } from "@/lib/shopify/pkce";
 import { sealJson } from "@/lib/shopify/seal";
+import { startTimer } from "@/lib/timing";
 
 export async function GET(request: Request) {
+  const timer = startTimer("login");
   const missing = missingShopifyCustomerEnv();
   if (missing.length) {
+    timer.done();
     return NextResponse.json(
       { error: `Shopify customer sign-in is not configured. Missing ${missing.join(", ")}.` },
       { status: 503 },
@@ -19,6 +22,7 @@ export async function GET(request: Request) {
   const verifier = randomUrlSafe(32);
   const env = shopifyCustomerEnv();
   const discovery = await shopifyDiscovery();
+  timer.mark("discovery");
   const authorize = new URL(discovery.authorizationEndpoint);
   authorize.searchParams.set("client_id", env.clientId);
   authorize.searchParams.set("response_type", "code");
@@ -37,6 +41,8 @@ export async function GET(request: Request) {
     path: "/",
     maxAge: 60 * 10,
   });
+  timer.mark("redirect");
+  timer.done();
   return response;
 }
 
