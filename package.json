@@ -2,13 +2,16 @@
   "name": "curious-thinkers-club",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "dev": "next dev --turbopack -p 43123 -H 0.0.0.0",
     "build": "next build",
     "start": "next start -p 43123 -H 0.0.0.0",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test lib/progress.test.ts lib/shopify/hmac.test.ts lib/nicknames.test.ts lib/unsafe-language.test.ts"
+    "test": "node --experimental-strip-types --test lib/progress.test.ts lib/shopify/hmac.test.ts lib/shopify/ownership.test.ts lib/nicknames.test.ts lib/unsafe-language.test.ts"
   },
   "dependencies": {
     "@dicebear/collection": "^9.4.2",

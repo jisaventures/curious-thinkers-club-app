@@ -7,8 +7,7 @@ import { MarkPanel, type MarkChild } from "@/components/club/mark-panel";
 import { PathMap } from "@/components/club/path-map";
 import { VideoGuide } from "@/components/club/video-guide";
 import { Button } from "@/components/ui/button";
-import { formatClock, formatPounds, shortName } from "@/lib/format";
-import { shopUrl } from "@/lib/env";
+import { formatClock, shortName } from "@/lib/format";
 import { catchUpNudge } from "@/lib/progress";
 import type { loadPackPage } from "@/lib/club/data";
 
@@ -312,13 +311,9 @@ function LockedPack({ data }: { data: PackData }) {
       </div>
       <h1 className="mt-4 font-display text-3xl text-[#1e4d3a]">{data.pack.title}</h1>
       <p className="mt-2 text-sm text-[#5e7266]">{data.pack.blurb}</p>
-      <p className="mt-2 text-sm text-[#5e7266]">
-        One purchase unlocks this pack for every child on the account. The videos stay hidden until then.
-      </p>
+      <p className="mt-2 text-sm text-[#5e7266]">You don&apos;t own this pack yet. One purchase unlocks it for every child on the account.</p>
       <Button asChild className="mt-4">
-        <a href={shopUrl()} target="_blank" rel="noreferrer">
-          Unlock, {formatPounds(data.pack.price_pence)}
-        </a>
+        <a href={`https://curious-thinkers-club.myshopify.com/products/${data.pack.slug}`}>Unlock this pack</a>
       </Button>
     </div>
   );
