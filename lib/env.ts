@@ -14,7 +14,7 @@ export function supabaseAnonKey() {
 }
 
 export function siteUrl() {
-  return (process.env.SITE_URL || "http://127.0.0.1:43123").replace(/\/$/, "");
+  return (process.env.APP_BASE_URL || process.env.SITE_URL || "http://127.0.0.1:43123").replace(/\/$/, "");
 }
 
 export function shopUrl() {

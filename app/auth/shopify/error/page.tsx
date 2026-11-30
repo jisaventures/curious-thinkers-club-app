@@ -16,7 +16,7 @@ export default async function ShopifyErrorPage({ searchParams }: { searchParams:
   return (
     <AppShell account={null}>
       <div className="mx-auto max-w-lg py-8">
-        <h1 className="font-display text-4xl text-[#17352A]">Sign-in didn't complete</h1>
+        <h1 className="font-display text-4xl text-[#17352A]">Sign-in did not complete</h1>
         <p className="mt-3 text-[#3d5348]">{message}</p>
         <Link href="/auth/shopify/login" className="mt-6 inline-flex rounded-full bg-[#306A51] px-5 py-3 font-bold text-white no-underline shadow-[0_4px_0_#17352A]">
           Try again

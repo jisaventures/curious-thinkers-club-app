@@ -1,3 +1,4 @@
+import type { IconType } from "react-icons";
 import {
   GiBroadsword,
   GiCastle,
@@ -17,7 +18,6 @@ import {
   GiSpyglass,
   GiStarMedal,
   GiUnicorn,
-  type IconType,
 } from "react-icons/gi";
 
 const GREEN = "#306a51";

@@ -3,12 +3,6 @@ import { NextResponse, type NextRequest } from "next/server";
 import { isDemoMode } from "@/lib/demo/mode";
 import { authCookieOptions, authProvider, supabaseAnonKey, supabaseUrl } from "@/lib/env";
 
-const demoCookie = {
-  ...authCookieOptions,
-  httpOnly: true,
-  maxAge: 60 * 60 * 24 * 30,
-};
-
 function demoSession(request: NextRequest) {
   const path = request.nextUrl.pathname;
   const persona = request.cookies.get("ctc_demo_persona")?.value;

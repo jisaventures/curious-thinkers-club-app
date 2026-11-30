@@ -32,7 +32,7 @@ export async function establishShopSession(input: { tokens: TokenSet; sub: strin
   const admin = createAdminClient();
   const { data: existing } = await admin.from("accounts").select("id, email, is_adult_confirmed").eq("shopify_customer_id", customerGid).maybeSingle();
   let accountId = existing?.id as string | undefined;
-  let email = (customer.emailAddress?.emailAddress || input.email).trim().toLowerCase();
+  const email = (customer.emailAddress?.emailAddress || input.email).trim().toLowerCase();
   let adult = Boolean(existing?.is_adult_confirmed);
 
   if (!accountId) {
