@@ -57,6 +57,14 @@ test("excludes cancelled, refunded, and fully refunded lines", () => {
   assert.deepEqual(owned.map((pack) => pack.handle), ["free-mini-quest"]);
 });
 
+test("a pending order is not unlocked", () => {
+  const owned = mapOwnedPacks([
+    order({ name: "#wait", financialStatus: "PENDING", lineItems: [{ productId: pirate, productType: "Questbook", refundableQuantity: 1 }] }),
+    order({ name: "#hold", financialStatus: "AUTHORIZED", lineItems: [{ productId: free, productType: "Free Questbook", refundableQuantity: 1 }] }),
+  ]);
+  assert.equal(owned.length, 0);
+});
+
 test("warns on an unknown questbook and ignores other products", () => {
   const warnings: string[] = [];
   const owned = mapOwnedPacks(

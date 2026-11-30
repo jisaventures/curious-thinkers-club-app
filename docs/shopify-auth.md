@@ -20,13 +20,13 @@ SHOPIFY_SHOP_DOMAIN=curious-thinkers-club.myshopify.com
 SHOPIFY_SHOP_ID=79022587978
 SHOPIFY_CUSTOMER_CLIENT_ID=
 SHOPIFY_CUSTOMER_CLIENT_SECRET=
-APP_BASE_URL=https://<your-app-domain>
+APP_BASE_URL=https://app.curiousthinkersclub.org
 SESSION_SECRET=
 ```
 
 `SHOPIFY_CUSTOMER_ACCOUNT_CLIENT_ID` and `SHOPIFY_CUSTOMER_ACCOUNT_CLIENT_SECRET` are accepted as aliases. `APP_BASE_URL` must be https. The callback registered in Shopify is `${APP_BASE_URL}/auth/shopify/callback`. The logout URL is `${APP_BASE_URL}/`.
 
-These are checked when someone starts shop sign-in. Demo mode does not need them.
+When `AUTH_PROVIDER=shopify`, the app checks these as it starts and stops with a clear error if one is missing. Demo mode does not need them. They are also checked again when someone opens shop sign-in.
 
 ## Packs
 

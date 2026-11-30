@@ -63,6 +63,21 @@ export type OwnedPack = {
 const UNLOCKING = new Set(["PAID", "PARTIALLY_REFUNDED", "PARTIALLY_PAID"]);
 const PACK_TYPES = new Set(["Questbook", "Free Questbook"]);
 
+const PROCESSING = new Set(["PENDING", "AUTHORIZED"]);
+
+export function mapProcessingPacks(orders: ShopOrder[]): string[] {
+  const handles = new Set<string>();
+  for (const order of orders) {
+    if (order.cancelledAt || !PROCESSING.has(order.financialStatus ?? "")) continue;
+    for (const line of order.lineItems) {
+      if (!line.productId || EXCLUDED_PRODUCT_IDS.has(line.productId)) continue;
+      const pack = packByProductId(line.productId);
+      if (pack && line.productType === pack.productType) handles.add(pack.handle);
+    }
+  }
+  return [...handles];
+}
+
 export function mapOwnedPacks(orders: ShopOrder[], warn: (message: string) => void = () => {}): OwnedPack[] {
   const owned = new Map<string, OwnedPack>();
 

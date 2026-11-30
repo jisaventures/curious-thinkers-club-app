@@ -23,6 +23,7 @@ create table if not exists public.shopify_owned_packs (
   product_id text not null,
   order_name text,
   owned_since timestamptz,
+  status text not null default 'owned' check (status in ('owned', 'processing')),
   synced_at timestamptz not null default now(),
   primary key (account_id, handle)
 );

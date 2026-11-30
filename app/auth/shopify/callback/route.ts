@@ -24,7 +24,10 @@ export async function GET(request: Request) {
   const state = url.searchParams.get("state") ?? "";
   const code = url.searchParams.get("code") ?? "";
   if (!stored || stored.exp < Date.now() || !safeEqual(stored.state, state) || !code) {
-    return NextResponse.redirect(`${siteUrl()}/auth/shopify/error?reason=state`);
+    return new NextResponse(
+      `<!doctype html><title>Sign-in didn't complete</title><body style="font-family:sans-serif;padding:2rem"><h1>Sign-in didn't complete</h1><p>That sign-in link has expired. Please start again.</p><p><a href="/auth/shopify/login">Try again</a></p></body>`,
+      { status: 400, headers: { "content-type": "text/html; charset=utf-8" } },
+    );
   }
   try {
     const tokens = await exchangeAuthorizationCode(code, stored.verifier);

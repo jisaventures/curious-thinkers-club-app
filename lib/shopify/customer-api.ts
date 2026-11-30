@@ -139,6 +139,7 @@ export async function loadCustomerOrders(accessToken: string) {
   const orders: ShopOrder[] = [];
   let customer: CustomerPayload["customer"] = null;
   let after: string | null = null;
+  let retriedRateLimit = false;
   do {
     const response = await fetch(discovery.graphqlApi, {
       method: "POST",
@@ -150,7 +151,17 @@ export async function loadCustomerOrders(accessToken: string) {
       body: JSON.stringify({ query: CUSTOMER_QUERY, variables: { after } }),
     });
     if (response.status === 401) throw new ShopifyAuthError("Shop session expired.", "invalid_token");
-    if (response.status === 429) throw new ShopifyAuthError("The shop is busy. Your saved packs are still here.", "throttled");
+    if (response.status === 429) {
+      if (!retriedRateLimit) {
+        retriedRateLimit = true;
+        const retryAfter = Number(response.headers.get("retry-after"));
+        const wait = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 5) : 1;
+        await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+        continue;
+      }
+      throw new ShopifyAuthError("The shop is busy. Your saved packs are still here.", "throttled");
+    }
+    retriedRateLimit = false;
     if (response.status === 402 || response.status === 423) throw new ShopifyAuthError("The shop is unavailable just now.", "shop_unavailable");
     if (!response.ok) throw new ShopifyAuthError("We couldn't read your packs.", `http_${response.status}`);
     const payload = (await response.json()) as { data?: CustomerPayload; errors?: Array<{ message?: string; extensions?: { code?: string } }> };

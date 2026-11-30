@@ -4,7 +4,8 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { shopifyCustomerEnv } from "@/lib/shopify/config";
 import { loadCustomerOrders, refreshAccessToken, ShopifyAuthError, type TokenSet } from "@/lib/shopify/customer-api";
-import { mapOwnedPacks } from "@/lib/shopify/ownership";
+import { packByHandle } from "@/lib/shopify/catalog";
+import { mapOwnedPacks, mapProcessingPacks } from "@/lib/shopify/ownership";
 import { openJson, sealJson } from "@/lib/shopify/seal";
 
 const SYNC_GAP_MS = 5 * 60 * 1000;
@@ -83,13 +84,43 @@ export async function syncOwnedPacks(accountId: string, accessToken: string, for
     if (error instanceof ShopifyAuthError && error.code === "invalid_token") throw error;
   }
 
-  const { orders } = await loadCustomerOrders(token);
+  let orders;
+  try {
+    orders = (await loadCustomerOrders(token)).orders;
+  } catch (error) {
+    if (error instanceof ShopifyAuthError && error.code === "invalid_token") {
+      const refreshed = await refreshStoredToken(accountId);
+      orders = (await loadCustomerOrders(refreshed)).orders;
+    } else if (error instanceof ShopifyAuthError && (error.code === "throttled" || error.code === "shop_unavailable")) {
+      return { refreshed: false as const };
+    } else {
+      throw error;
+    }
+  }
   return writeOwnedPacks(accountId, orders);
+}
+
+async function refreshStoredToken(accountId: string) {
+  const admin = createAdminClient();
+  const { data } = await admin.from("shopify_customer_sessions").select("*").eq("account_id", accountId).maybeSingle();
+  const row = data as StoredSession | null;
+  const refreshToken = row ? openJson<string>(row.refresh_token, secret()) : null;
+  if (!row || !refreshToken) throw new ShopifyAuthError("Shop session expired.", "invalid_token");
+  try {
+    const next = await refreshAccessToken(refreshToken);
+    await saveTokens(accountId, row.customer_gid, row.shopify_sub, next);
+    return next.accessToken;
+  } catch {
+    await admin.from("shopify_customer_sessions").delete().eq("account_id", accountId);
+    throw new ShopifyAuthError("Shop session expired.", "invalid_token");
+  }
 }
 
 async function writeOwnedPacks(accountId: string, orders: Awaited<ReturnType<typeof loadCustomerOrders>>["orders"]) {
   const admin = createAdminClient();
   const owned = mapOwnedPacks(orders, (message) => console.warn(message));
+  const processing = new Set(mapProcessingPacks(orders));
+  for (const handle of owned.map((pack) => pack.handle)) processing.delete(handle);
   const now = new Date().toISOString();
   await admin.from("shopify_owned_packs").delete().eq("account_id", accountId);
   if (owned.length) {
@@ -100,6 +131,7 @@ async function writeOwnedPacks(accountId: string, orders: Awaited<ReturnType<typ
         product_id: pack.productId,
         order_name: pack.orderName,
         owned_since: pack.ownedSince,
+        status: "owned",
         synced_at: now,
       })),
     );
@@ -118,6 +150,15 @@ async function writeOwnedPacks(accountId: string, orders: Awaited<ReturnType<typ
         { onConflict: "account_id,pack_id", ignoreDuplicates: true },
       );
     }
+  }
+  if (processing.size) {
+    await admin.from("shopify_owned_packs").insert(
+      [...processing].flatMap((handle) => {
+        const pack = packByHandle(handle);
+        if (!pack) return [];
+        return [{ account_id: accountId, handle, product_id: pack.productId, order_name: null, owned_since: null, status: "processing", synced_at: now }];
+      }),
+    );
   }
   await admin.from("shopify_customer_sessions").update({ synced_at: now }).eq("account_id", accountId);
   return { refreshed: true as const, count: owned.length };
