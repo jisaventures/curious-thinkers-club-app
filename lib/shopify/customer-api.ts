@@ -38,32 +38,47 @@ query CtcCustomerNameFallbacks {
   }
 }`;
 
-const CUSTOMER_QUERY = `
+const ORDERS_RICH_QUERY = `
 query CtcOwnedPacks($after: String) {
   customer {
     id
-    firstName
-    lastName
-    displayName
-    emailAddress { emailAddress }
     orders(first: 50, after: $after, sortKey: PROCESSED_AT, reverse: true) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        id
+        name
+        processedAt
+        cancelledAt
+        financialStatus
+        totalPrice { amount }
+        lineItems(first: 100) {
+          nodes {
+            title
+            productId
+            productType
+            refundableQuantity
+          }
+        }
+      }
+    }
+  }
+}`;
+
+const ORDERS_SLIM_QUERY = `
+query CtcOwnedPacksSlim($after: String) {
+  customer {
+    id
+    orders(first: 50, after: $after, sortKey: PROCESSED_AT, reverse: true) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
         name
         processedAt
         cancelledAt
         financialStatus
         lineItems(first: 100) {
           nodes {
-            id
-            name
+            title
             productId
-            variantId
-            productType
-            sku
             quantity
-            refundableQuantity
           }
         }
       }
@@ -133,25 +148,55 @@ function readTokenSet(payload: { access_token?: string; expires_in?: number; ref
   };
 }
 
+type OrderNode = {
+  name?: string | null;
+  processedAt?: string | null;
+  cancelledAt?: string | null;
+  financialStatus?: string | null;
+  totalPrice?: { amount?: string | null } | null;
+  lineItems?: {
+    nodes?: Array<{
+      title?: string | null;
+      productId?: string | null;
+      productType?: string | null;
+      refundableQuantity?: number | null;
+    } | null> | null;
+  } | null;
+};
+
 type CustomerPayload = {
   customer?: {
     id: string;
-    firstName?: string | null;
-    lastName?: string | null;
-    displayName?: string | null;
-    emailAddress?: { emailAddress?: string | null } | null;
     orders?: {
-      pageInfo: { hasNextPage: boolean; endCursor: string | null };
-      nodes: Array<{
-        name: string;
-        processedAt: string | null;
-        cancelledAt: string | null;
-        financialStatus: string | null;
-        lineItems: { nodes: Array<{ productId: string | null; productType: string | null; refundableQuantity: number }> };
-      }>;
-    };
+      pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+      nodes?: Array<OrderNode | null>;
+    } | null;
   } | null;
 };
+
+function ordersFromPayload(payload: CustomerPayload | null): ShopOrder[] {
+  const orders: ShopOrder[] = [];
+  for (const node of payload?.customer?.orders?.nodes ?? []) {
+    if (!node) continue;
+    orders.push({
+      name: node.name ?? "",
+      processedAt: node.processedAt ?? null,
+      cancelledAt: node.cancelledAt ?? null,
+      financialStatus: node.financialStatus ?? null,
+      totalAmount: node.totalPrice?.amount ?? null,
+      lineItems: (node.lineItems?.nodes ?? []).flatMap((line) => {
+        if (!line) return [];
+        return [{
+          title: line.title ?? null,
+          productId: line.productId ?? null,
+          productType: line.productType ?? null,
+          refundableQuantity: typeof line.refundableQuantity === "number" ? line.refundableQuantity : null,
+        }];
+      }),
+    });
+  }
+  return orders;
+}
 
 export async function loadCustomerCore(accessToken: string) {
   const result = await customerGraphql<{ customer?: ShopCustomer | null }>(accessToken, CORE_QUERY, undefined, "CtcCustomerCore");
@@ -181,31 +226,46 @@ export async function customerGraphql<T>(accessToken: string, query: string, var
   return postCustomerGraphql<T>(endpoint.url, accessToken, query, variables, queryName);
 }
 
-export async function loadCustomerOrders(accessToken: string) {
+export type OrdersRead = {
+  orders: ShopOrder[];
+  customerId: string | null;
+  ok: boolean;
+  errorCodes: string[];
+};
+
+async function readOrderPages(accessToken: string, query: string, queryName: string): Promise<OrdersRead> {
   const orders: ShopOrder[] = [];
-  let customer: CustomerPayload["customer"] = null;
+  const errorCodes = new Set<string>();
+  let customerId: string | null = null;
   let after: string | null = null;
-  do {
-    const result: GraphqlResult<CustomerPayload> = await customerGraphql<CustomerPayload>(accessToken, CUSTOMER_QUERY, { after }, "CtcOwnedPacks");
-    customer = result.data.customer ?? customer;
-    const page = result.data.customer?.orders;
-    for (const node of page?.nodes ?? []) {
-      orders.push({
-        name: node.name,
-        processedAt: node.processedAt,
-        cancelledAt: node.cancelledAt,
-        financialStatus: node.financialStatus,
-        lineItems: node.lineItems.nodes.map((line) => ({
-          productId: line.productId,
-          productType: line.productType,
-          refundableQuantity: line.refundableQuantity ?? 0,
-        })),
-      });
-    }
-    after = page?.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
-  } while (after);
-  if (!customer?.id) throw new ShopifyAuthError("We couldn't read your shop account.", "customer");
-  return { customer, orders };
+  try {
+    do {
+      const result: GraphqlResult<CustomerPayload> = await customerGraphql<CustomerPayload>(accessToken, query, { after }, queryName);
+      for (const error of result.errors) errorCodes.add(error.code);
+      const page = result.data.customer?.orders ?? null;
+      customerId = result.data.customer?.id ?? customerId;
+      orders.push(...ordersFromPayload({ customer: { id: customerId ?? "", orders: page ?? null } }));
+      after = page?.pageInfo?.hasNextPage ? page.pageInfo.endCursor ?? null : null;
+    } while (after);
+    return { orders, customerId, ok: true, errorCodes: [...errorCodes] };
+  } catch (error) {
+    const code = error instanceof ShopifyAuthError ? error.code : "graphql";
+    if (code === "invalid_token" || code === "throttled" || code === "shop_unavailable" || code.startsWith("http_5")) throw error;
+    errorCodes.add(code);
+    return { orders, customerId, ok: false, errorCodes: [...errorCodes] };
+  }
+}
+
+export async function loadCustomerOrders(accessToken: string): Promise<OrdersRead> {
+  const rich = await readOrderPages(accessToken, ORDERS_RICH_QUERY, "CtcOwnedPacks");
+  if (rich.ok && (rich.orders.length > 0 || rich.errorCodes.length === 0)) return rich;
+  const slim = await readOrderPages(accessToken, ORDERS_SLIM_QUERY, "CtcOwnedPacksSlim");
+  return {
+    orders: slim.orders.length ? slim.orders : rich.orders,
+    customerId: slim.customerId ?? rich.customerId,
+    ok: slim.ok || rich.orders.length > 0,
+    errorCodes: [...new Set([...rich.errorCodes, ...slim.errorCodes])],
+  };
 }
 
 export async function revokeRefreshToken(refreshToken: string) {

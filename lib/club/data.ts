@@ -2,6 +2,7 @@ import "server-only";
 import { cookies } from "next/headers";
 import { notFound } from "next/navigation";
 import { requireAdult } from "@/lib/auth/session";
+import { syncOwnedPacks } from "@/lib/shopify/sync-account";
 import { isDemoMode } from "@/lib/demo/mode";
 import { demoDashboard, demoPackPage } from "@/lib/demo/view";
 import { levelProgress } from "@/lib/levels";
@@ -83,6 +84,9 @@ function must<T>(data: T, error: { message: string } | null, label: string) {
 export async function loadDashboard() {
   const { account, supabase } = await requireAdult();
   if (isDemoMode()) return demoDashboard(account);
+  await syncOwnedPacks(account.id, "", false).catch((error) => {
+    console.warn("[packs] refresh failed", { code: error instanceof Error ? error.message : "error" });
+  });
   const [childrenRes, packsRes, ownershipRes, ledgerRes, boardRes, rewardsRes, prizesRes, submissionsRes, sentRes, remindersRes, packSubmissionsRes, bannerRes] =
     await Promise.all([
       supabase.from("children").select("id, nickname, avatar_key, age_years, first_name, gender, avatar_bg, avatar_face, avatar_hair_style, avatar_hair_colour, avatar_glasses, avatar_hat, avatar_skin, avatar_eyes, avatar_shirt, avatar_options, created_at").order("created_at"),
@@ -349,6 +353,9 @@ export type PackChildView = {
 export async function loadPackPage(slug: string, modeRaw?: string, childRaw?: string) {
   const { account, supabase } = await requireAdult();
   if (isDemoMode()) return demoPackPage(account, slug, modeRaw, childRaw);
+  await syncOwnedPacks(account.id, "", false).catch((error) => {
+    console.warn("[packs] refresh failed", { code: error instanceof Error ? error.message : "error" });
+  });
   const { data: pack, error } = await supabase.from("packs").select("*").eq("slug", slug).maybeSingle();
   if (error) throw new Error(error.message);
   if (!pack) notFound();

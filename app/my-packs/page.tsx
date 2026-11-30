@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { after } from "next/server";
 import { refreshMyPacks } from "@/app/my-packs/actions";
 import { requireAdult } from "@/lib/auth/session";
 import { isDemoMode } from "@/lib/demo/mode";
@@ -11,10 +10,8 @@ import { createClient } from "@/lib/supabase/server";
 export default async function MyPacksPage() {
   const { account } = await requireAdult();
   if (!isDemoMode()) {
-    after(() => {
-      void syncOwnedPacks(account.id, "", false).catch((error) => {
-        console.warn(`Shopify pack refresh failed (${error instanceof Error ? error.name : "error"}).`);
-      });
+    await syncOwnedPacks(account.id, "", false).catch((error) => {
+      console.warn("[packs] refresh failed", { code: error instanceof Error ? error.message : "error" });
     });
   }
   const packs = isDemoMode() ? [] : await loadOwned(account.id);
