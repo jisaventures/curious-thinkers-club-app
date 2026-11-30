@@ -18,8 +18,8 @@ type Step = OwnedPack["steps"][number];
 
 const PRAISE = ["Brilliant work, explorer!", "You're a natural historian!", "Amazing job!"];
 
-export function PackView({ data }: { data: PackData }) {
-  if (!data.owned) return <LockedPack data={data} />;
+export function PackView({ data, shopOrigin }: { data: PackData; shopOrigin?: string }) {
+  if (!data.owned) return <LockedPack data={data} shopOrigin={shopOrigin ?? ""} />;
   return <LivePack data={data} />;
 }
 
@@ -582,7 +582,7 @@ function QuestComplete({ title, points }: { title: string; points: number }) {
   );
 }
 
-function LockedPack({ data }: { data: PackData }) {
+function LockedPack({ data, shopOrigin }: { data: PackData; shopOrigin: string }) {
   return (
     <div className="w-full rounded-[22px] bg-white p-6 text-center">
       <Link href="/club" className="text-sm font-extrabold text-[#306A51]">← My Quests</Link>
@@ -593,7 +593,7 @@ function LockedPack({ data }: { data: PackData }) {
       <p className="mt-2 text-sm text-[#5e7266]">{data.pack.blurb}</p>
       <p className="mt-2 text-sm text-[#5e7266]">You don&apos;t own this pack yet. One purchase unlocks it for every child on the account.</p>
       <Button asChild className="mt-4">
-        <a href={`https://curious-thinkers-club.myshopify.com/products/${data.pack.slug}`}>Unlock this pack, {formatPounds(data.pack.price_pence)}</a>
+        <a href={`${shopOrigin}/products/${data.pack.slug}`}>Unlock this pack, {formatPounds(data.pack.price_pence)}</a>
       </Button>
     </div>
   );

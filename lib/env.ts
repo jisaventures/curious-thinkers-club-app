@@ -21,6 +21,12 @@ export function shopUrl() {
   return process.env.NEXT_PUBLIC_SHOP_URL || "https://curiousthinkersclub.org";
 }
 
+/** Shopify storefront origin from SHOPIFY_SHOP_DOMAIN. Empty when the env var is unset. */
+export function shopifyShopOrigin() {
+  const domain = (process.env.SHOPIFY_SHOP_DOMAIN || "").replace(/^https?:\/\//, "").replace(/\/$/, "");
+  return domain ? `https://${domain}` : "";
+}
+
 export function demoLoginEnabled() {
   return process.env.DEV_DEMO_LOGIN === "true";
 }

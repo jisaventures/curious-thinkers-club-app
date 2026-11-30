@@ -6,6 +6,7 @@ import { isDemoMode } from "@/lib/demo/mode";
 import { packByHandle } from "@/lib/shopify/catalog";
 import { ShopifyAuthError } from "@/lib/shopify/customer-api";
 import { syncOwnedPacks } from "@/lib/shopify/sync-account";
+import { shopifyShopOrigin, shopUrl } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
 
 export default async function MyPacksPage() {
@@ -29,7 +30,7 @@ export default async function MyPacksPage() {
           <h1 className="font-display text-3xl text-[#17352A]">My Packs</h1>
           <p className="mt-1 text-[#3d5348]">Quest packs bought with your Curious Thinkers Club shop account.</p>
         </div>
-        <a href="https://curious-thinkers-club.myshopify.com/collections/all" className="text-sm font-extrabold text-[#306A51]">
+        <a href={`${shopifyShopOrigin() || shopUrl()}/collections/all`} className="text-sm font-extrabold text-[#306A51]">
           Back to the shop
         </a>
       </div>

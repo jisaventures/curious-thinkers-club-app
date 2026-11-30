@@ -4,7 +4,7 @@ import { isDemoMode } from "@/lib/demo/mode";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { shopifyConfig } from "@/lib/env";
 import { verifyShopifyHmac } from "@/lib/shopify/hmac";
-import { orderEmail, orderPaidSchema, orderProductIds } from "@/lib/shopify/orders";
+import { orderEmail, orderPackHandles, orderPaidSchema, orderProductIds } from "@/lib/shopify/orders";
 
 /**
  * Shopify orders/paid webhook.
@@ -39,6 +39,7 @@ export async function POST(request: Request) {
   const email = orderEmail(order);
   const customerId = order.customer?.id ? String(order.customer.id) : null;
   const productIds = orderProductIds(order);
+  const handles = orderPackHandles(order);
   if (isDemoMode()) {
     return NextResponse.json(
       demoApplyOrder({ email, customerId, productIds, orderId: String(order.id) }),
@@ -46,7 +47,7 @@ export async function POST(request: Request) {
   }
   const admin = createAdminClient();
 
-  if (productIds.length === 0) {
+  if (productIds.length === 0 && handles.length === 0) {
     await admin.from("shopify_events").insert({
       shopify_order_id: String(order.id),
       email: email || null,
@@ -57,8 +58,13 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true, granted: 0, reason: "no_products" });
   }
 
-  const { data: packs } = await admin.from("packs").select("id, shopify_product_id").in("shopify_product_id", productIds);
-  const matched = packs ?? [];
+  const byHandle = handles.length
+    ? (await admin.from("packs").select("id, shopify_product_id").in("slug", handles)).data ?? []
+    : [];
+  const byId = productIds.length
+    ? (await admin.from("packs").select("id, shopify_product_id").in("shopify_product_id", productIds)).data ?? []
+    : [];
+  const matched = [...new Map([...byHandle, ...byId].map((pack) => [pack.id, pack])).values()];
   if (matched.length === 0) {
     await admin.from("shopify_events").insert({
       shopify_order_id: String(order.id),
