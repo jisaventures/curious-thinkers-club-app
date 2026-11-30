@@ -7,7 +7,7 @@ import { shopifyDiscovery } from "@/lib/shopify/discovery";
 import { verifyIdToken } from "@/lib/shopify/jwt";
 import { safeEqual } from "@/lib/shopify/pkce";
 import { openJson } from "@/lib/shopify/seal";
-import { establishShopSession, syncOwnedPacks } from "@/lib/shopify/sync-account";
+import { establishShopSession, refreshShopProfile, syncOwnedPacks } from "@/lib/shopify/sync-account";
 import { startTimer } from "@/lib/timing";
 
 type Pkce = { state: string; nonce: string; verifier: string; returnTo: string; exp: number };
@@ -54,6 +54,11 @@ export async function GET(request: Request) {
       email: claims.email,
     });
     timer.mark("session");
+    await refreshShopProfile(session.accountId, { maxAgeMs: 0, coreOnly: true }).catch((caught) => {
+      const codeName = caught instanceof ShopifyAuthError ? caught.code : caught instanceof Error ? caught.message : "error";
+      console.warn("[profile] refresh failed", { code: codeName });
+    });
+    timer.mark("name");
     after(() => {
       void syncOwnedPacks(session.accountId, "", true).catch((caught) => {
         const codeName = caught instanceof ShopifyAuthError ? caught.code : caught instanceof Error ? caught.message : "error";
