@@ -9,6 +9,13 @@ export async function middleware(request: NextRequest) {
     url.protocol = "https:";
     return NextResponse.redirect(url, 308);
   }
+  const appBase = process.env.APP_BASE_URL || process.env.SITE_URL;
+  if (process.env.VERCEL_ENV === "production" && appBase) {
+    const canonical = new URL(appBase);
+    if (request.nextUrl.host !== canonical.host) {
+      return NextResponse.redirect(new URL(request.nextUrl.pathname + request.nextUrl.search, appBase), 308);
+    }
+  }
   const response = await updateSession(request);
   const accept = request.headers.get("accept") ?? "";
   if (accept.includes("text/html") && request.nextUrl.pathname === "/club") {
