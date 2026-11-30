@@ -4,6 +4,9 @@ import { loadDashboard } from "@/lib/club/data";
 import { loadLeaderboard } from "@/lib/club/leaderboard-data";
 import { globalBoardRows } from "@/lib/leaderboard";
 
+export const dynamic = "force-dynamic";
+export const revalidate = 0;
+
 export default async function ClubPage({
   searchParams,
 }: {

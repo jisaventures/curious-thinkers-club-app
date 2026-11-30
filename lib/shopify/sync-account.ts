@@ -6,6 +6,7 @@ import { applyNameFallbacks, loadCustomerCore, loadCustomerNameFallbacks, loadCu
 import { packByHandle } from "@/lib/shopify/catalog";
 import { nameSavePlan, pickFirstName, type ShopName } from "@/lib/shopify/name";
 import { catalogPackId, mapOwnedPacks, mapProcessingPacks, type CatalogPackRow } from "@/lib/shopify/ownership";
+import { shopSignInRequired, tokenNeedsRefresh } from "@/lib/shopify/token";
 import { openJson, sealJson } from "@/lib/shopify/seal";
 import { isMissingColumn, persistShopSession, publicDbError, readDebugSession, type SessionStore, type SessionWriteError } from "@/lib/shopify/session-store";
 import { createClient, type PendingAuthCookie } from "@/lib/supabase/server";
@@ -135,7 +136,6 @@ async function relinkAccountCustomer(admin: ReturnType<typeof createAdminClient>
 
 export async function needsRelink(accountId: string) {
   const admin = createAdminClient();
-  const shopId = shopifyCustomerEnv().shopId;
   const sessionRes = await admin.from("shopify_customer_sessions").select("account_id, customer_gid, shop_id").eq("account_id", accountId).maybeSingle();
   let row = sessionRes.data as { account_id?: string; customer_gid?: string; shop_id?: string | null } | null;
   if (sessionRes.error && isMissingColumn(sessionRes.error, "shop_id")) {
@@ -148,15 +148,11 @@ export async function needsRelink(accountId: string) {
     return false;
   }
   if (!row?.account_id) return true;
-  if (shopId && Object.prototype.hasOwnProperty.call(row, "shop_id") && row.shop_id !== shopId) return true;
-  const accountRes = await admin.from("accounts").select("shopify_customer_id").eq("id", accountId).maybeSingle();
-  logDb("accounts select", accountRes.error);
-  if (accountRes.data?.shopify_customer_id && row.customer_gid !== accountRes.data.shopify_customer_id) return true;
   try {
     await accessTokenFor(accountId);
     return false;
   } catch (error) {
-    if (error instanceof ShopifyAuthError && (error.code === "invalid_token" || error.code === "invalid_grant" || error.code.startsWith("http_4"))) return true;
+    if (error instanceof ShopifyAuthError && shopSignInRequired(error.code)) return true;
     return false;
   }
 }
@@ -316,7 +312,8 @@ export async function syncOwnedPacks(accountId: string, accessToken: string, for
   const admin = createAdminClient();
   const { data: row } = await admin.from("shopify_customer_sessions").select("synced_at").eq("account_id", accountId).maybeSingle();
   const syncedAt = row?.synced_at ? Date.parse(row.synced_at) : 0;
-  if (!force && syncedAt && Date.now() - syncedAt < SYNC_GAP_MS) {
+  const recent = Boolean(syncedAt && Date.now() - syncedAt < SYNC_GAP_MS);
+  if (!force && recent && !(await clubOwnershipMissing(admin, accountId))) {
     timer.mark("fresh");
     timer.done();
     return { refreshed: false as const, orders: null, ownershipWriteError: null };
@@ -375,6 +372,23 @@ async function refreshStoredToken(accountId: string) {
     }
     throw error;
   }
+}
+
+async function clubOwnershipMissing(admin: ReturnType<typeof createAdminClient>, accountId: string) {
+  const [shopRes, ownershipRes, packsRes] = await Promise.all([
+    admin.from("shopify_owned_packs").select("handle, product_id").eq("account_id", accountId).eq("status", "owned"),
+    admin.from("pack_ownership").select("pack_id").eq("account_id", accountId),
+    admin.from("packs").select("id, slug, title, shopify_product_id"),
+  ]);
+  if (shopRes.error || ownershipRes.error || packsRes.error) return true;
+  const ownedIds = new Set((ownershipRes.data ?? []).map((row) => row.pack_id));
+  return (shopRes.data ?? []).some((row) => {
+    const packId = catalogPackId(
+      { handle: row.handle, productId: row.product_id ?? "", orderName: "", ownedSince: null },
+      (packsRes.data ?? []) as CatalogPackRow[],
+    );
+    return Boolean(packId) && !ownedIds.has(packId);
+  });
 }
 
 async function writeOwnedPacks(accountId: string, orders: Awaited<ReturnType<typeof loadCustomerOrders>>["orders"]) {
@@ -443,16 +457,16 @@ export async function accessTokenFor(accountId: string) {
   const refreshToken = openJson<string>(row.refresh_token, secret());
   const accessToken = openJson<string>(row.access_token, secret());
   if (!refreshToken || !accessToken) throw new ShopifyAuthError("Shop session expired.", "invalid_token");
-  if (expires - Date.now() > 60_000) {
-    return { accessToken, idToken: openJson<string>(row.id_token, secret()) };
+  if (!tokenNeedsRefresh(expires, Date.now())) {
+    return { accessToken, idToken: openJson<string>(row.id_token, secret()), refreshed: false };
   }
   try {
     const next = await refreshAccessToken(refreshToken);
     const saved = await saveTokens(accountId, row.customer_gid, row.shopify_sub, next);
     if (!saved.ok) throw new ShopifyAuthError("Shop session expired.", saved.error?.code || "db");
-    return { accessToken: next.accessToken, idToken: next.idToken };
+    return { accessToken: next.accessToken, idToken: next.idToken, refreshed: true };
   } catch (error) {
-    if (error instanceof ShopifyAuthError && (error.code === "invalid_grant" || error.code === "invalid_token" || error.code.startsWith("http_4"))) {
+    if (error instanceof ShopifyAuthError && shopSignInRequired(error.code)) {
       await admin.from("shopify_customer_sessions").delete().eq("account_id", accountId);
       throw new ShopifyAuthError("Shop session expired.", "invalid_token");
     }
