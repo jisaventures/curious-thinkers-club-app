@@ -313,7 +313,7 @@ export function OnboardingWizard({ shopFirstName, shopLocation }: { shopFirstNam
       {screen === "welcome" && (
         <section className={stepCard}>
           <h1 className="step-title text-4xl leading-tight sm:text-5xl">
-            {shopFirstName ? `Welcome ${shopFirstName}` : "Welcome Curious Thinkers!"}
+            {shopFirstName ? `Welcome, ${shopFirstName}!` : "Welcome, Friend!"}
           </h1>
           <p className="mt-3 text-base leading-relaxed text-[#5e7266] lg:text-xl">
             This club must be managed by a parent or guardian. Children do not get their own login.

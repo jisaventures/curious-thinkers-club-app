@@ -1,5 +1,5 @@
 import { cookies } from "next/headers";
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { siteUrl } from "@/lib/env";
 import { shopifyCustomerEnv } from "@/lib/shopify/config";
 import { exchangeAuthorizationCode, ShopifyAuthError } from "@/lib/shopify/customer-api";
@@ -7,7 +7,7 @@ import { shopifyDiscovery } from "@/lib/shopify/discovery";
 import { verifyIdToken } from "@/lib/shopify/jwt";
 import { safeEqual } from "@/lib/shopify/pkce";
 import { openJson } from "@/lib/shopify/seal";
-import { establishShopSession } from "@/lib/shopify/sync-account";
+import { establishShopSession, syncOwnedPacks } from "@/lib/shopify/sync-account";
 import { startTimer } from "@/lib/timing";
 
 type Pkce = { state: string; nonce: string; verifier: string; returnTo: string; exp: number };
@@ -52,12 +52,18 @@ export async function GET(request: Request) {
       email: claims.email,
     });
     timer.mark("session");
-    const next = session.adult ? stored.returnTo || "/my-packs" : "/onboarding";
-    const response = NextResponse.redirect(`${siteUrl()}${next.startsWith("/") ? next : "/my-packs"}`);
+    after(() => {
+      void syncOwnedPacks(session.accountId, "", true).catch((error) => {
+        console.warn(`Shopify pack sync failed (${error instanceof Error ? error.name : "error"}).`);
+      });
+    });
+    const next = session.adult ? (stored.returnTo === "/my-packs" ? "/club" : stored.returnTo || "/club") : "/onboarding";
+    const response = NextResponse.redirect(`${siteUrl()}${next.startsWith("/") ? next : "/club"}`);
     response.cookies.set("ctc_shopify_pkce", "", { path: "/", maxAge: 0 });
     timer.done();
     return response;
   } catch (caught) {
+    timer.done();
     const codeName = caught instanceof ShopifyAuthError ? caught.code : "token";
     if (codeName !== "invalid_client") console.warn(`Shopify callback failed (${codeName}).`);
     const reason = codeName === "invalid_grant" ? "expired" : codeName === "invalid_client" ? "config" : "token";

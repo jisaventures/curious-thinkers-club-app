@@ -1,8 +1,10 @@
 import "server-only";
+import { cache } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { isDemoMode } from "@/lib/demo/mode";
 import { demoAccountFromCookie } from "@/lib/demo/view";
+import { currentAuthUser } from "@/lib/supabase/current-user";
 import { createClient } from "@/lib/supabase/server";
 import { startTimer } from "@/lib/timing";
 
@@ -22,7 +24,7 @@ export type AccountRecord = {
   created_at?: string | null;
 };
 
-export async function requireUser() {
+export const requireUser = cache(async function requireUser() {
   const timer = startTimer("requireUser");
   if (isDemoMode()) {
     const jar = await cookies();
@@ -53,9 +55,7 @@ export async function requireUser() {
   }
 
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const user = await currentAuthUser(supabase);
   timer.mark("auth");
 
   if (!user) {
@@ -78,7 +78,7 @@ export async function requireUser() {
     user,
     account: (data as AccountRecord | null) ?? null,
   };
-}
+});
 
 export async function requireAdult() {
   const context = await requireUser();

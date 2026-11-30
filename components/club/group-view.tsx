@@ -243,16 +243,14 @@ function ProfileSection({ data }: { data: DashboardData }) {
     setError(null);
     const result = await persist(icon);
     setPending(false);
-    if ("error" in result && result.error) {
-      setError(result.error);
+    if (!("ok" in result) || !result.ok) {
+      if ("error" in result && result.error) setError(result.error);
       return;
     }
-    if (result.ok) {
-      setGroupName(result.groupName);
-      setLeaderName(result.leaderName);
-      setMessage("Saved");
-      router.refresh();
-    }
+    setGroupName(result.groupName);
+    setLeaderName(result.leaderName);
+    setMessage("Saved");
+    router.refresh();
   }
 
   async function saveIcon() {
@@ -262,16 +260,14 @@ function ProfileSection({ data }: { data: DashboardData }) {
     setError(null);
     const result = await persist(draft);
     setPending(false);
-    if ("error" in result && result.error) {
-      setError(result.error);
+    if (!("ok" in result) || !result.ok) {
+      if ("error" in result && result.error) setError(result.error);
       return;
     }
-    if (result.ok) {
-      setIcon(draft);
-      setDraft(null);
-      setMessage("Saved");
-      router.refresh();
-    }
+    setIcon(draft);
+    setDraft(null);
+    setMessage("Saved");
+    router.refresh();
   }
 
   return (

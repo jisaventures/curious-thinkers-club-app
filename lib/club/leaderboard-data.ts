@@ -35,9 +35,9 @@ export type LeaderboardData = {
 };
 
 export async function loadLeaderboard(): Promise<LeaderboardData> {
-  const { account } = await requireAdult();
+  const { account, supabase } = await requireAdult();
   if (isDemoMode()) return demoLeaderboard(account.id);
-  return supabaseLeaderboard(account.id);
+  return supabaseLeaderboard(supabase, account.id);
 }
 
 function demoLeaderboard(accountId: string): LeaderboardData {
@@ -79,9 +79,11 @@ function demoLeaderboard(accountId: string): LeaderboardData {
   return { people, packs };
 }
 
-async function supabaseLeaderboard(accountId: string): Promise<LeaderboardData> {
-  const { supabase } = await requireAdult();
-  const packsRes = await supabase.from("packs").select("*").eq("published", true);
+async function supabaseLeaderboard(supabase: NonNullable<Awaited<ReturnType<typeof requireAdult>>["supabase"]>, accountId: string): Promise<LeaderboardData> {
+  const [packsRes, roster] = await Promise.all([
+    supabase.from("packs").select("*").eq("published", true),
+    supabase.rpc("leaderboard_roster"),
+  ]);
   const packs = ((packsRes.data ?? []) as Array<Record<string, unknown>>).map((pack) =>
     packCard({
       id: String(pack.id),
@@ -96,7 +98,6 @@ async function supabaseLeaderboard(accountId: string): Promise<LeaderboardData> 
       certificate_bonus_points: Number(pack.certificate_bonus_points ?? 0),
     }),
   );
-  const roster = await supabase.rpc("leaderboard_roster");
   if (!roster.error && Array.isArray(roster.data)) {
     return { people: (roster.data as RawPerson[]).map(fromRaw), packs };
   }

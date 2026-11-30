@@ -1,26 +1,21 @@
 import Link from "next/link";
-import { redirect } from "next/navigation";
+import { after } from "next/server";
 import { refreshMyPacks } from "@/app/my-packs/actions";
 import { requireAdult } from "@/lib/auth/session";
 import { isDemoMode } from "@/lib/demo/mode";
 import { packByHandle } from "@/lib/shopify/catalog";
-import { ShopifyAuthError } from "@/lib/shopify/customer-api";
 import { syncOwnedPacks } from "@/lib/shopify/sync-account";
 import { shopifyShopOrigin, shopUrl } from "@/lib/env";
 import { createClient } from "@/lib/supabase/server";
 
 export default async function MyPacksPage() {
   const { account } = await requireAdult();
-  let notice: string | null = null;
   if (!isDemoMode()) {
-    try {
-      await syncOwnedPacks(account.id, "");
-    } catch (error) {
-      if (error instanceof ShopifyAuthError && error.code === "invalid_token") {
-        redirect("/auth/shopify/login?returnTo=/my-packs");
-      }
-      notice = error instanceof ShopifyAuthError ? error.message : null;
-    }
+    after(() => {
+      void syncOwnedPacks(account.id, "", false).catch((error) => {
+        console.warn(`Shopify pack refresh failed (${error instanceof Error ? error.name : "error"}).`);
+      });
+    });
   }
   const packs = isDemoMode() ? [] : await loadOwned(account.id);
   return (
@@ -38,7 +33,6 @@ export default async function MyPacksPage() {
         <p className="rounded-[22px] bg-white p-4 text-sm text-[#5e7266]">Demo mode uses the sample family. Open My Quests to see those packs.</p>
       ) : (
         <>
-          {notice && <p className="rounded-[22px] bg-white p-4 text-sm text-[#5e7266]">{notice}</p>}
           <form action={refreshMyPacks}>
             <button type="submit" className="rounded-full bg-[#306A51] px-4 py-2 text-sm font-bold text-white shadow-[0_4px_0_#17352A]">
               Refresh my packs

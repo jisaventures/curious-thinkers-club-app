@@ -3,6 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { isDemoMode } from "@/lib/demo/mode";
 import { knownDemoPersona } from "@/lib/demo/store";
 import { authCookieOptions, authProvider, supabaseAnonKey, supabaseUrl } from "@/lib/env";
+import { currentAuthUser } from "@/lib/supabase/current-user";
 
 const demoCookie = {
   ...authCookieOptions,
@@ -91,9 +92,7 @@ export async function updateSession(request: NextRequest) {
     },
   });
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const user = await currentAuthUser(supabase);
 
   const path = request.nextUrl.pathname;
   const needsAdult =
@@ -116,28 +115,6 @@ export async function updateSession(request: NextRequest) {
     redirectUrl.pathname = "/login";
     redirectUrl.search = "";
     return NextResponse.redirect(redirectUrl);
-  }
-
-  if (user && (path.startsWith("/club") || path.startsWith("/admin") || path.startsWith("/my-quests") || path.startsWith("/submit-work") || path.startsWith("/rewards"))) {
-    const { data: account } = await supabase
-      .from("accounts")
-      .select("role, is_adult_confirmed")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (!account?.is_adult_confirmed) {
-      const redirectUrl = request.nextUrl.clone();
-      redirectUrl.pathname = "/onboarding";
-      redirectUrl.search = "";
-      return NextResponse.redirect(redirectUrl);
-    }
-
-    if (path.startsWith("/admin") && account.role !== "admin") {
-      const redirectUrl = request.nextUrl.clone();
-      redirectUrl.pathname = "/club";
-      redirectUrl.search = "";
-      return NextResponse.redirect(redirectUrl);
-    }
   }
 
   if (user && (path === "/login" || path === "/")) {

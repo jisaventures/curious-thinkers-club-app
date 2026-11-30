@@ -1,12 +1,15 @@
 import "server-only";
 import { firstNameFromShopAccount } from "@/lib/auth/shopify";
+import { currentAuthUser } from "@/lib/supabase/current-user";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { shopifyCustomerEnv } from "@/lib/shopify/config";
-import { loadCustomerOrders, refreshAccessToken, ShopifyAuthError, type TokenSet } from "@/lib/shopify/customer-api";
+import { loadCustomerBasics, loadCustomerOrders, refreshAccessToken, ShopifyAuthError, type ShopCustomer, type TokenSet } from "@/lib/shopify/customer-api";
 import { packByHandle } from "@/lib/shopify/catalog";
+import { pickFirstName } from "@/lib/shopify/name";
 import { mapOwnedPacks, mapProcessingPacks } from "@/lib/shopify/ownership";
 import { openJson, sealJson } from "@/lib/shopify/seal";
+import { startTimer } from "@/lib/timing";
 
 const SYNC_GAP_MS = 5 * 60 * 1000;
 
@@ -19,30 +22,48 @@ type StoredSession = {
   refresh_token: string;
   id_token: string;
   synced_at: string | null;
+  profile_synced_at?: string | null;
 };
 
 function secret() {
   return shopifyCustomerEnv().sessionSecret;
 }
 
-export async function establishShopSession(input: { tokens: TokenSet; sub: string; email: string }) {
-  const { customer, orders } = await loadCustomerOrders(input.tokens.accessToken);
-  const customerGid = customer.id;
-  const displayName = customer.firstName || customer.displayName || "Friend";
+function chosenName(customer: ShopCustomer, existingName: string | null | undefined) {
+  return pickFirstName(customer) ?? firstNameFromShopAccount(existingName) ?? "Friend";
+}
+
+export async function existingShopSession() {
+  const supabase = await createClient();
+  const user = await currentAuthUser(supabase);
+  if (!user) return null;
   const admin = createAdminClient();
-  const { data: existing } = await admin.from("accounts").select("id, email, is_adult_confirmed").eq("shopify_customer_id", customerGid).maybeSingle();
+  const [shop, account] = await Promise.all([
+    admin.from("shopify_customer_sessions").select("account_id").eq("account_id", user.id).maybeSingle(),
+    admin.from("accounts").select("is_adult_confirmed").eq("id", user.id).maybeSingle(),
+  ]);
+  if (!shop.data) return null;
+  return { accountId: user.id, adult: Boolean(account.data?.is_adult_confirmed) };
+}
+
+export async function establishShopSession(input: { tokens: TokenSet; sub: string; email: string }) {
+  const customer = await loadCustomerBasics(input.tokens.accessToken);
+  const customerGid = customer.id;
+  const admin = createAdminClient();
+  const { data: existing } = await admin.from("accounts").select("id, email, display_name, is_adult_confirmed").eq("shopify_customer_id", customerGid).maybeSingle();
   let accountId = existing?.id as string | undefined;
   const email = (customer.emailAddress?.emailAddress || input.email).trim().toLowerCase();
   let adult = Boolean(existing?.is_adult_confirmed);
+  const displayName = chosenName(customer, existing?.display_name);
 
   if (!accountId) {
     const created = await admin.auth.admin.createUser({
       email,
       email_confirm: true,
-      user_metadata: { display_name: safeDisplayName(displayName) },
+      user_metadata: { display_name: displayName },
     });
     if (created.error || !created.data.user) {
-      const { data: byEmail } = await admin.from("accounts").select("id, is_adult_confirmed").eq("email", email).maybeSingle();
+      const { data: byEmail } = await admin.from("accounts").select("id, display_name, is_adult_confirmed").eq("email", email).maybeSingle();
       if (!byEmail?.id) throw new ShopifyAuthError("We couldn't open your club account.", "account");
       accountId = byEmail.id;
       adult = Boolean(byEmail.is_adult_confirmed);
@@ -54,27 +75,68 @@ export async function establishShopSession(input: { tokens: TokenSet; sub: strin
   }
   if (!accountId) throw new ShopifyAuthError("We couldn't open your club account.", "account");
 
-  await admin
-    .from("accounts")
-    .update({ email, display_name: safeDisplayName(displayName), shopify_customer_id: customerGid })
-    .eq("id", accountId);
+  const [updated] = await Promise.all([
+    admin.from("accounts").update({ email, display_name: displayName, shopify_customer_id: customerGid }).eq("id", accountId),
+    saveTokens(accountId, customerGid, input.sub, input.tokens),
+  ]);
+  if (updated.error) console.warn(`Shopify account save failed (${updated.error.code ?? "error"}).`);
+  await admin.from("shopify_customer_sessions").update({ profile_synced_at: new Date().toISOString() }).eq("account_id", accountId);
 
-  await saveTokens(accountId, customerGid, input.sub, input.tokens);
   const link = await admin.auth.admin.generateLink({ type: "magiclink", email });
   const tokenHash = link.data.properties?.hashed_token;
   if (!tokenHash) throw new ShopifyAuthError("We couldn't open your club account.", "session");
   const supabase = await createClient();
   const verified = await supabase.auth.verifyOtp({ type: "magiclink", token_hash: tokenHash });
   if (verified.error) throw new ShopifyAuthError("We couldn't open your club account.", "session");
-  await writeOwnedPacks(accountId, orders);
   return { accountId, adult };
 }
 
+const PROFILE_GAP_MS = 10 * 60 * 1000;
+
+export async function refreshShopProfile(accountId: string, options: { maxAgeMs?: number } = {}) {
+  const timer = startTimer("profile");
+  const maxAge = options.maxAgeMs ?? PROFILE_GAP_MS;
+  const admin = createAdminClient();
+  const { data: session } = await admin.from("shopify_customer_sessions").select("profile_synced_at").eq("account_id", accountId).maybeSingle();
+  const synced = session?.profile_synced_at ? Date.parse(session.profile_synced_at) : 0;
+  if (synced && Date.now() - synced < maxAge) {
+    timer.mark("fresh");
+    timer.done();
+    return { refreshed: false as const };
+  }
+  const { accessToken } = await accessTokenFor(accountId);
+  timer.mark("token");
+  const customer = await loadCustomerBasics(accessToken);
+  timer.mark("shopify");
+  const { data: account } = await admin.from("accounts").select("display_name, email").eq("id", accountId).maybeSingle();
+  const displayName = chosenName(customer, account?.display_name);
+  const email = customer.emailAddress?.emailAddress?.trim().toLowerCase() ?? "";
+  const updates: { display_name: string; email?: string; shopify_customer_id: string } = {
+    display_name: displayName,
+    shopify_customer_id: customer.id,
+  };
+  if (email && account?.email && account.email.toLowerCase() !== email) {
+    await admin.auth.admin.updateUserById(accountId, { email, email_confirm: true });
+    updates.email = email;
+  }
+  const updated = await admin.from("accounts").update(updates).eq("id", accountId);
+  if (updated.error) console.warn(`Shopify name refresh failed (${updated.error.code ?? "error"}).`);
+  await admin.from("shopify_customer_sessions").update({ profile_synced_at: new Date().toISOString() }).eq("account_id", accountId);
+  timer.mark("save");
+  timer.done();
+  return { refreshed: true as const };
+}
+
 export async function syncOwnedPacks(accountId: string, accessToken: string, force = false) {
+  const timer = startTimer("packs");
   const admin = createAdminClient();
   const { data: row } = await admin.from("shopify_customer_sessions").select("synced_at").eq("account_id", accountId).maybeSingle();
   const syncedAt = row?.synced_at ? Date.parse(row.synced_at) : 0;
-  if (!force && syncedAt && Date.now() - syncedAt < SYNC_GAP_MS) return { refreshed: false as const };
+  if (!force && syncedAt && Date.now() - syncedAt < SYNC_GAP_MS) {
+    timer.mark("fresh");
+    timer.done();
+    return { refreshed: false as const };
+  }
 
   let token = accessToken;
   try {
@@ -92,12 +154,17 @@ export async function syncOwnedPacks(accountId: string, accessToken: string, for
       const refreshed = await refreshStoredToken(accountId);
       orders = (await loadCustomerOrders(refreshed)).orders;
     } else if (error instanceof ShopifyAuthError && (error.code === "throttled" || error.code === "shop_unavailable")) {
+      timer.done();
       return { refreshed: false as const };
     } else {
       throw error;
     }
   }
-  return writeOwnedPacks(accountId, orders);
+  timer.mark("orders");
+  const result = await writeOwnedPacks(accountId, orders);
+  timer.mark("save");
+  timer.done();
+  return result;
 }
 
 async function refreshStoredToken(accountId: string) {
@@ -122,44 +189,43 @@ async function writeOwnedPacks(accountId: string, orders: Awaited<ReturnType<typ
   const processing = new Set(mapProcessingPacks(orders));
   for (const handle of owned.map((pack) => pack.handle)) processing.delete(handle);
   const now = new Date().toISOString();
-  await admin.from("shopify_owned_packs").delete().eq("account_id", accountId);
-  if (owned.length) {
-    await admin.from("shopify_owned_packs").insert(
-      owned.map((pack) => ({
-        account_id: accountId,
-        handle: pack.handle,
-        product_id: pack.productId,
-        order_name: pack.orderName,
-        owned_since: pack.ownedSince,
-        status: "owned",
-        synced_at: now,
-      })),
-    );
-    const { data: packs } = await admin.from("packs").select("id, slug").in(
-      "slug",
-      owned.map((pack) => pack.handle),
-    );
-    if (packs?.length) {
-      await admin.from("pack_ownership").upsert(
-        packs.map((pack) => ({
-          account_id: accountId,
-          pack_id: pack.id,
-          source: "shopify_webhook",
-          shopify_order_id: owned.find((item) => item.handle === pack.slug)?.orderName ?? null,
-        })),
-        { onConflict: "account_id,pack_id", ignoreDuplicates: true },
-      );
-    }
-  }
-  if (processing.size) {
-    await admin.from("shopify_owned_packs").insert(
-      [...processing].flatMap((handle) => {
-        const pack = packByHandle(handle);
-        if (!pack) return [];
-        return [{ account_id: accountId, handle, product_id: pack.productId, order_name: null, owned_since: null, status: "processing", synced_at: now }];
-      }),
-    );
-  }
+  const rows = [
+    ...owned.map((pack) => ({
+      account_id: accountId,
+      handle: pack.handle,
+      product_id: pack.productId,
+      order_name: pack.orderName,
+      owned_since: pack.ownedSince,
+      status: "owned" as const,
+      synced_at: now,
+    })),
+    ...[...processing].flatMap((handle) => {
+      const pack = packByHandle(handle);
+      if (!pack) return [];
+      return [{ account_id: accountId, handle, product_id: pack.productId, order_name: null, owned_since: null, status: "processing" as const, synced_at: now }];
+    }),
+  ];
+  const keep = new Set(rows.map((row) => row.handle));
+  const [packsRes, existingRes] = await Promise.all([
+    owned.length ? admin.from("packs").select("id, slug").in("slug", owned.map((pack) => pack.handle)) : Promise.resolve({ data: [] as Array<{ id: string; slug: string }> }),
+    admin.from("shopify_owned_packs").select("handle").eq("account_id", accountId),
+  ]);
+  const stale = (existingRes.data ?? []).map((row) => row.handle).filter((handle) => !keep.has(handle));
+  await Promise.all([
+    rows.length ? admin.from("shopify_owned_packs").upsert(rows, { onConflict: "account_id,handle" }) : Promise.resolve(),
+    stale.length ? admin.from("shopify_owned_packs").delete().eq("account_id", accountId).in("handle", stale) : Promise.resolve(),
+    packsRes.data?.length
+      ? admin.from("pack_ownership").upsert(
+          packsRes.data.map((pack) => ({
+            account_id: accountId,
+            pack_id: pack.id,
+            source: "shopify_webhook" as const,
+            shopify_order_id: owned.find((item) => item.handle === pack.slug)?.orderName ?? null,
+          })),
+          { onConflict: "account_id,pack_id", ignoreDuplicates: true },
+        )
+      : Promise.resolve(),
+  ]);
   await admin.from("shopify_customer_sessions").update({ synced_at: now }).eq("account_id", accountId);
   return { refreshed: true as const, count: owned.length };
 }
@@ -215,7 +281,3 @@ async function saveTokens(accountId: string, customerGid: string, sub: string, t
   });
 }
 
-function safeDisplayName(value: string) {
-  const first = value.trim().split(/\s+/)[0] ?? "";
-  return firstNameFromShopAccount(first) ?? "Friend";
-}

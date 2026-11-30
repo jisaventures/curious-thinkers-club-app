@@ -15,6 +15,11 @@ export async function middleware(request: NextRequest) {
     timer.done();
     return NextResponse.redirect(url, 308);
   }
+  const path = request.nextUrl.pathname;
+  if (path.startsWith("/auth/shopify") || path.startsWith("/api/shopify/webhooks")) {
+    timer.done();
+    return NextResponse.next();
+  }
   const response = await updateSession(request);
   const accept = request.headers.get("accept") ?? "";
   if (accept.includes("text/html") && request.nextUrl.pathname === "/club") {
@@ -27,6 +32,6 @@ export async function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|videos/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|mp4)$).*)",
+    "/((?!_next/static|_next/image|favicon.ico|videos/|auth/shopify|api/shopify/webhooks|healthz|.*\\.(?:svg|png|jpg|jpeg|gif|webp|mp4)$).*)",
   ],
 };
