@@ -1,7 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { isDemoMode } from "@/lib/demo/mode";
-import { authCookieOptions, supabaseAnonKey, supabaseUrl } from "@/lib/env";
+import { authCookieOptions, authProvider, supabaseAnonKey, supabaseUrl } from "@/lib/env";
 
 const demoCookie = {
   ...authCookieOptions,
@@ -13,7 +13,7 @@ function demoSession(request: NextRequest) {
   const path = request.nextUrl.pathname;
   const persona = request.cookies.get("ctc_demo_persona")?.value;
   const signedOut = request.cookies.get("ctc_demo_signed_out")?.value === "1";
-  const needsAdult = path.startsWith("/club") || path.startsWith("/admin") || path.startsWith("/onboarding");
+  const needsAdult = path.startsWith("/club") || path.startsWith("/admin") || path.startsWith("/onboarding") || path.startsWith("/my-packs");
 
   const fresh = !persona && !signedOut;
   if (fresh && (path.startsWith("/onboarding") || path === "/terms" || path.startsWith("/api/"))) {
@@ -80,10 +80,16 @@ export async function updateSession(request: NextRequest) {
 
   const path = request.nextUrl.pathname;
   const needsAdult =
-    path.startsWith("/club") || path.startsWith("/admin") || path.startsWith("/onboarding");
+    path.startsWith("/club") || path.startsWith("/admin") || path.startsWith("/onboarding") || path.startsWith("/my-packs");
 
   if (needsAdult && !user) {
     const redirectUrl = request.nextUrl.clone();
+    if (authProvider() === "shopify") {
+      redirectUrl.pathname = "/auth/shopify/login";
+      redirectUrl.search = "";
+      redirectUrl.searchParams.set("returnTo", `${path}${request.nextUrl.search}`);
+      return NextResponse.redirect(redirectUrl);
+    }
     redirectUrl.pathname = "/login";
     redirectUrl.search = "";
     return NextResponse.redirect(redirectUrl);

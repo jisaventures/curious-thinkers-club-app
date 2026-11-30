@@ -20,6 +20,11 @@ export default function LoginPage() {
               ? "Demo mode is on. Continue as the sample family, or create a new account and walk through onboarding."
               : "We email you a one-time link. There is no password to remember or to lose."}
           </p>
+          {!demo && (
+            <a href="/auth/shopify/login" className="mb-4 flex min-h-12 items-center justify-center rounded-full bg-[#306A51] px-4 font-bold text-white no-underline shadow-[0_4px_0_#17352A]">
+              Sign in with Curious Thinkers Club
+            </a>
+          )}
           {!demo && <MagicLinkForm showShop />}
           {(demo || demoLoginEnabled()) && <DemoLogin />}
         </div>

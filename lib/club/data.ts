@@ -258,13 +258,11 @@ export async function loadPackPage(slug: string, modeRaw?: string, childRaw?: st
   if (error) throw new Error(error.message);
   if (!pack) notFound();
 
-  const { data: ownership } = await supabase
-    .from("pack_ownership")
-    .select("id")
-    .eq("pack_id", pack.id)
-    .eq("account_id", account.id)
-    .maybeSingle();
-  const owned = Boolean(ownership);
+  const [{ data: ownership }, { data: shopifyPack }] = await Promise.all([
+    supabase.from("pack_ownership").select("id").eq("pack_id", pack.id).eq("account_id", account.id).maybeSingle(),
+    supabase.from("shopify_owned_packs").select("handle").eq("account_id", account.id).eq("handle", pack.slug).maybeSingle(),
+  ]);
+  const owned = Boolean(ownership || shopifyPack);
 
   const { data: childRows, error: childError } = await supabase
     .from("children")
