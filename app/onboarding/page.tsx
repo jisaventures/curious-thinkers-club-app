@@ -8,9 +8,14 @@ import { isDemoMode } from "@/lib/demo/mode";
 import { firstNameFromShopAccount, locationFromShopifyAddress } from "@/lib/auth/shopify";
 import { demoAccountFromCookie } from "@/lib/demo/view";
 import { NameRefresh } from "@/components/onboarding/name-refresh";
-import { ShopifyAuthError } from "@/lib/shopify/customer-api";
+import { loadCustomerCore, ShopifyAuthError } from "@/lib/shopify/customer-api";
+import { pickFirstName, welcomeFirstName, type ShopName } from "@/lib/shopify/name";
 import { redirectIfShopRelink } from "@/lib/shopify/relink-redirect";
-import { refreshShopProfile } from "@/lib/shopify/sync-account";
+import { accessTokenFor, refreshShopProfile } from "@/lib/shopify/sync-account";
+import { createAdminClient } from "@/lib/supabase/admin";
+
+export const dynamic = "force-dynamic";
+export const revalidate = 0;
 
 export default async function OnboardingPage() {
   if (isDemoMode()) {
@@ -24,28 +29,26 @@ export default async function OnboardingPage() {
     );
   }
 
-  const { user, account, supabase } = await requireUser();
+  const { user, account } = await requireUser();
   if (!user) redirect("/login");
-  const storedName = firstNameFromShopAccount(account?.display_name);
-  let displayName = account?.display_name;
-  let adult = account?.is_adult_confirmed;
-  if (!storedName) {
-    await Promise.race([
-      refreshShopProfile(user.id).catch(logProfileFailure),
-      new Promise((resolve) => setTimeout(resolve, 800)),
-    ]);
-    if (supabase) {
-      const fresh = await supabase.from("accounts").select("display_name, is_adult_confirmed").eq("id", user.id).maybeSingle();
-      displayName = fresh.data?.display_name ?? displayName;
-      adult = fresh.data?.is_adult_confirmed ?? adult;
-    }
+  const admin = createAdminClient();
+  const opened = await admin.from("accounts").select("display_name, is_adult_confirmed").eq("id", user.id).maybeSingle();
+  let displayName = opened.data?.display_name ?? account?.display_name;
+  let adult = opened.data?.is_adult_confirmed ?? account?.is_adult_confirmed;
+  let shopName: string | null = null;
+  if (!firstNameFromShopAccount(displayName)) {
+    await refreshShopProfile(user.id).catch(logProfileFailure);
+    const saved = await admin.from("accounts").select("display_name, is_adult_confirmed").eq("id", user.id).maybeSingle();
+    displayName = saved.data?.display_name ?? displayName;
+    adult = saved.data?.is_adult_confirmed ?? adult;
+    if (!firstNameFromShopAccount(displayName)) shopName = await profileFirstName(user.id);
   } else {
     after(() => {
       void refreshShopProfile(user.id).catch(logProfileFailure);
     });
   }
   if (adult) redirect("/club");
-  const shopFirstName = firstNameFromShopAccount(displayName);
+  const shopFirstName = welcomeFirstName(displayName, shopName);
   const relink = await redirectIfShopRelink(user.id, "/onboarding");
   return (
     <AppShell account={account} hideShop centered onboarding>
@@ -65,4 +68,23 @@ export default async function OnboardingPage() {
 function logProfileFailure(error: unknown) {
   const code = error instanceof ShopifyAuthError ? error.code : error instanceof Error ? error.message : "error";
   console.warn("[profile] refresh failed", { code });
+}
+
+async function profileFirstName(accountId: string) {
+  try {
+    const { accessToken } = await accessTokenFor(accountId);
+    const core = await loadCustomerCore(accessToken);
+    const customer = core.customer;
+    const shop: ShopName = {
+      firstName: customer.firstName,
+      displayName: customer.displayName,
+      defaultAddress: customer.defaultAddress,
+      addresses: customer.addresses?.nodes ?? [],
+      orders: customer.orders?.nodes ?? [],
+    };
+    return pickFirstName(shop).name;
+  } catch (error) {
+    logProfileFailure(error);
+    return null;
+  }
 }

@@ -1,11 +1,10 @@
 import "server-only";
-import { firstNameFromShopAccount } from "@/lib/auth/shopify";
 import { currentAuthUser } from "@/lib/supabase/current-user";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { shopifyCustomerEnv } from "@/lib/shopify/config";
 import { applyNameFallbacks, loadCustomerCore, loadCustomerNameFallbacks, loadCustomerOrders, refreshAccessToken, ShopifyAuthError, type ShopCustomer, type TokenSet } from "@/lib/shopify/customer-api";
 import { packByHandle } from "@/lib/shopify/catalog";
-import { pickFirstName, type ShopName } from "@/lib/shopify/name";
+import { nameSavePlan, pickFirstName, type ShopName } from "@/lib/shopify/name";
 import { mapOwnedPacks, mapProcessingPacks } from "@/lib/shopify/ownership";
 import { openJson, sealJson } from "@/lib/shopify/seal";
 import { isMissingColumn, persistShopSession, publicDbError, readDebugSession, type SessionStore, type SessionWriteError } from "@/lib/shopify/session-store";
@@ -76,43 +75,62 @@ async function ensureAccountRow(
   customerGid: string,
 ) {
   const safeName = accountDisplayName(displayName);
-  const patch: { email: string; shopify_customer_id: string; display_name?: string } = { email, shopify_customer_id: customerGid };
-  if (safeName) patch.display_name = safeName;
-  let updated = await admin.from("accounts").update(patch).eq("id", accountId).select("id");
-  if (updated.error && patch.display_name) {
-    logDb("accounts update", updated.error);
-    updated = await admin.from("accounts").update({ email, shopify_customer_id: customerGid }).eq("id", accountId).select("id");
+  const existing = await admin.from("accounts").select("id, is_adult_confirmed").eq("id", accountId).maybeSingle();
+  logDb("accounts select", existing.error);
+  if (!existing.data) {
+    const inserted = await admin.from("accounts").insert({
+      id: accountId,
+      email,
+      display_name: safeName ?? "Friend",
+      role: "member",
+      shopify_customer_id: null,
+    }).select("id");
+    logDb("accounts insert", inserted.error);
+    if (inserted.error) return { accountId, email, adult: null as boolean | null, error: publicDbError(inserted.error) };
+  } else if (safeName) {
+    const named = await admin.from("accounts").update({ display_name: safeName }).eq("id", accountId);
+    logDb("accounts name", named.error);
   }
-  if (updated.error?.code === "23505") {
-    const owner = await admin.from("accounts").select("id, email, is_adult_confirmed").eq("shopify_customer_id", customerGid).maybeSingle();
-    logDb("accounts select", owner.error);
-    if (owner.data?.id) return { accountId: owner.data.id as string, email: (owner.data.email as string | null) ?? email, adult: Boolean(owner.data.is_adult_confirmed), error: null };
+  if (customerGid) await relinkAccountCustomer(admin, accountId, customerGid);
+  if (email) {
+    const emailed = await admin.from("accounts").update({ email }).eq("id", accountId);
+    logDb("accounts email", emailed.error);
   }
-  logDb("accounts update", updated.error);
-  if (!updated.error && (updated.data?.length ?? 0) > 0) return { accountId, email, adult: null as boolean | null, error: null };
-  if (updated.error && updated.error.code !== "23505") return { accountId, email, adult: null as boolean | null, error: publicDbError(updated.error) };
-  const inserted = await admin.from("accounts").insert({
-    id: accountId,
-    email,
-    display_name: safeName ?? "Friend",
-    role: "member",
-    shopify_customer_id: customerGid,
-  }).select("id");
-  if (inserted.error?.code === "23505") {
-    const owner = await admin.from("accounts").select("id, email, is_adult_confirmed").eq("shopify_customer_id", customerGid).maybeSingle();
-    logDb("accounts select", owner.error);
-    if (owner.data?.id) return { accountId: owner.data.id as string, email: (owner.data.email as string | null) ?? email, adult: Boolean(owner.data.is_adult_confirmed), error: null };
-  }
-  logDb("accounts insert", inserted.error);
-  return { accountId, email, adult: null as boolean | null, error: inserted.error ? publicDbError(inserted.error) : null };
+  return { accountId, email, adult: existing.data ? Boolean(existing.data.is_adult_confirmed) : null, error: null };
 }
 
 function nameToStore(customer: ShopCustomer, existingName: string | null | undefined, adult: boolean) {
   const picked = pickFirstName(shopName(customer));
-  const existing = firstNameFromShopAccount(existingName);
-  if (!picked.name) return { write: false, name: existing, source: picked.source, changed: false };
-  if (adult && picked.source !== "profile") return { write: false, name: existing, source: picked.source, changed: false };
-  return { write: existing !== picked.name, name: picked.name, source: picked.source, changed: existing !== picked.name };
+  const plan = nameSavePlan({
+    pickedName: picked.name,
+    pickedSource: picked.source,
+    storedDisplayName: existingName,
+    adult,
+  });
+  return { write: plan.writeName, name: plan.name, source: picked.source, changed: plan.writeName };
+}
+
+async function relinkAccountCustomer(admin: ReturnType<typeof createAdminClient>, accountId: string, customerGid: string) {
+  const current = await admin.from("accounts").select("shopify_customer_id").eq("id", accountId).maybeSingle();
+  logDb("accounts select", current.error);
+  if (current.data?.shopify_customer_id !== customerGid) {
+    let updated = await admin.from("accounts").update({ shopify_customer_id: customerGid }).eq("id", accountId);
+    if (updated.error?.code === "23505") {
+      const cleared = await admin.from("accounts").update({ shopify_customer_id: null }).eq("shopify_customer_id", customerGid).neq("id", accountId);
+      logDb("accounts gid clear", cleared.error);
+      updated = await admin.from("accounts").update({ shopify_customer_id: customerGid }).eq("id", accountId);
+    }
+    logDb("accounts gid relink", updated.error);
+  }
+  const session = await admin.from("shopify_customer_sessions").update({ customer_gid: customerGid }).eq("account_id", accountId);
+  if (session.error?.code === "23505") {
+    const removed = await admin.from("shopify_customer_sessions").delete().eq("customer_gid", customerGid).neq("account_id", accountId);
+    logDb("session gid clear", removed.error);
+    const retry = await admin.from("shopify_customer_sessions").update({ customer_gid: customerGid }).eq("account_id", accountId);
+    logDb("session gid relink", retry.error);
+    return;
+  }
+  logDb("session gid relink", session.error);
 }
 
 export async function needsRelink(accountId: string) {
@@ -272,15 +290,19 @@ export async function refreshShopProfile(accountId: string, options: { maxAgeMs?
   const account = accountRes.data;
   const decision = nameToStore(customer, account?.display_name, Boolean(account?.is_adult_confirmed));
   const email = customer.emailAddress?.emailAddress?.trim().toLowerCase() ?? "";
-  const updates: { shopify_customer_id: string; display_name?: string; email?: string } = { shopify_customer_id: customer.id };
-  if (decision.write && decision.name) updates.display_name = decision.name;
+  if (decision.write && decision.name) {
+    const named = await admin.from("accounts").update({ display_name: decision.name }).eq("id", accountId);
+    logDb("accounts name", named.error);
+  }
+  if (customer.id) await relinkAccountCustomer(admin, accountId, customer.id);
   if (email && account?.email && account.email.toLowerCase() !== email) {
     const emailUpdate = await admin.auth.admin.updateUserById(accountId, { email, email_confirm: true });
     if (emailUpdate.error) logDb("auth email update", { message: emailUpdate.error.message });
-    else updates.email = email;
+    else {
+      const emailed = await admin.from("accounts").update({ email }).eq("id", accountId);
+      logDb("accounts email", emailed.error);
+    }
   }
-  const updated = await admin.from("accounts").update(updates).eq("id", accountId);
-  logDb("accounts update", updated.error);
   const marked = await admin.from("shopify_customer_sessions").update({ profile_synced_at: new Date().toISOString() }).eq("account_id", accountId);
   logDb("profile stamp", marked.error);
   console.info(`[profile] refreshed source=${decision.source} changed=${decision.changed} coreOk=true fallbackOk=${fallbackOk}`);

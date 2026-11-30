@@ -40,6 +40,63 @@ export function firstNameFromShopAccount(displayName: string | null | undefined)
   return FIRST_NAME.test(name) ? name : null;
 }
 
+/** Welcome line: the stored name, or the Shopify profile name when the stored one is Friend. */
+export function welcomeFirstName(storedDisplayName: string | null | undefined, shopFirstName: string | null | undefined) {
+  return firstNameFromShopAccount(storedDisplayName) ?? firstNameFromShopAccount(shopFirstName);
+}
+
+/** Whether to overwrite accounts.display_name for this signed-in account. Friend is always replaced. */
+export function nameSavePlan(input: {
+  pickedName: string | null;
+  pickedSource: NameSource;
+  storedDisplayName: string | null | undefined;
+  adult: boolean;
+}) {
+  const existing = firstNameFromShopAccount(input.storedDisplayName);
+  if (!input.pickedName) return { writeName: false, name: existing };
+  if (input.adult && input.pickedSource !== "profile") return { writeName: false, name: existing };
+  return { writeName: existing !== input.pickedName, name: input.pickedName };
+}
+
+export type AccountProfileRow = {
+  id: string;
+  display_name: string;
+  shopify_customer_id: string | null;
+};
+
+/**
+ * Apply a profile save to the signed-in account id.
+ * A customer gid already stored on a different account is cleared, then written here.
+ */
+export function applyAccountProfile<T extends AccountProfileRow>(
+  rows: T[],
+  accountId: string,
+  profile: { name: string | null; source: NameSource; customerGid: string },
+  adult: boolean,
+): T[] {
+  const row = rows.find((item) => item.id === accountId);
+  if (!row) return rows;
+  const plan = nameSavePlan({
+    pickedName: profile.name,
+    pickedSource: profile.source,
+    storedDisplayName: row.display_name,
+    adult,
+  });
+  return rows.map((item) => {
+    if (item.id === accountId) {
+      return {
+        ...item,
+        display_name: plan.writeName && plan.name ? plan.name : item.display_name,
+        shopify_customer_id: profile.customerGid || item.shopify_customer_id,
+      };
+    }
+    if (profile.customerGid && item.shopify_customer_id === profile.customerGid) {
+      return { ...item, shopify_customer_id: null };
+    }
+    return item;
+  });
+}
+
 function firstUsable(values: Array<string | null | undefined>) {
   for (const value of values) {
     const name = usable(value);
