@@ -683,6 +683,7 @@ select {
   }
 
   .ctc-button[data-variant="member"]:active:not(:disabled) {
+    transform: translateY(3px) scale(0.97);
     filter: none;
     box-shadow: 0 2px 0 var(--ctc-member-shadow), 0 4px 8px var(--ctc-member-glow);
   }
