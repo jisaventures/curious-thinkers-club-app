@@ -16,7 +16,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
 
   return (
     <AppShell account={null} loginPage>
-      <div className="w-full max-w-[440px] rounded-[28px] bg-white p-10 shadow-[0_18px_50px_rgba(23,53,42,0.08)]">
+      <div className="mx-auto w-full max-w-[440px] shrink-0 rounded-[28px] bg-white p-10 shadow-[0_18px_50px_rgba(23,53,42,0.08)]">
         <img src="/brand/bulb.png" alt="" width={103} height={160} className="mx-auto h-14 w-auto" />
         <h1 className="mt-6 text-center font-display text-3xl text-[#17352A]">Welcome back</h1>
         <p className="mt-2 text-center font-sans text-sm leading-relaxed text-[#5e7266]">
