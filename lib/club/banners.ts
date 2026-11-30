@@ -78,7 +78,7 @@ export function clubPackBanners(input: {
       state: started ? "continue" : "start",
       done,
       total,
-      nextStep: next?.title ?? null,
+      nextStep: steps.length === 0 ? "Content coming soon" : next?.title ?? null,
       purchasedAt: ownedAt.get(pack.id) || "",
       lastActivity: lastActivity || null,
       pendingMemberIds,

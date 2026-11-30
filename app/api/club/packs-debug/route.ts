@@ -52,7 +52,7 @@ export async function GET(request: Request) {
     admin.from("shopify_owned_packs").select("handle", { count: "exact", head: true }).eq("account_id", user.id),
     supabase.from("pack_ownership").select("pack_id, granted_at").eq("account_id", user.id),
     supabase.from("shopify_owned_packs").select("handle, product_id, owned_since").eq("account_id", user.id),
-    supabase.from("packs").select("id, slug, title, blurb, duration_label, age_min, age_max, page_count, cover_tone, step_count, shopify_product_id"),
+    supabase.from("packs").select("id, slug, title, blurb, duration_label, age_min, age_max, page_count, cover_tone, step_count, shopify_product_id, shopify_handle"),
     supabase.from("steps").select("id, pack_id, position, title"),
     supabase.from("children").select("id").eq("account_id", user.id),
   ]);
@@ -66,6 +66,7 @@ export async function GET(request: Request) {
       slug: pack.slug,
       title: pack.title,
       shopify_product_id: pack.shopify_product_id,
+      shopify_handle: pack.shopify_handle,
     })),
   });
   const banners = clubPackBanners({

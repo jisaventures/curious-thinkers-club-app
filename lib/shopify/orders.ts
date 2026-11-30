@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { isExcludedProduct, packForLine } from "@/lib/shopify/ownership";
+import { productGid } from "@/lib/shopify/pack-link";
 
 export const orderPaidSchema = z.object({
   id: z.union([z.string(), z.number()]),
@@ -40,15 +40,16 @@ export function orderProductIds(order: OrderPaid) {
   return [...ids];
 }
 
-/** Catalog handles from a line's product handle, then product id when the handle is missing. */
+/** Product handles sent on the webhook. Pack type is decided from Shopify, not a local list. */
 export function orderPackHandles(order: OrderPaid) {
   const handles = new Set<string>();
   for (const item of order.line_items ?? []) {
-    const productId = item.product_id === null || item.product_id === undefined ? null : String(item.product_id).trim();
-    const handle = item.handle?.trim() || null;
-    if (isExcludedProduct({ handle, productId })) continue;
-    const pack = packForLine({ handle, productId });
-    if (pack) handles.add(pack.handle);
+    const handle = item.handle?.trim();
+    if (handle) handles.add(handle);
   }
   return [...handles];
+}
+
+export function orderProductGids(order: OrderPaid) {
+  return orderProductIds(order).map((id) => productGid(id)).filter(Boolean);
 }

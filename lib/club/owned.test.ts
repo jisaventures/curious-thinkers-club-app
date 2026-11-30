@@ -1,23 +1,30 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { clubPackBanners } from "./banners.ts";
-import { dashboardOwnedPacks, groupOrders, type ShopOrder } from "../shopify/ownership.ts";
+import type { ShopOrder } from "../shopify/ownership.ts";
+import { dashboardOwnedPacks, groupOrders } from "../shopify/pack-link.ts";
 
 const pirate = "gid://shopify/Product/16749176979847";
 
-test("the dashboard shows a shop pack that is stored by handle, not only by pack_ownership", () => {
+test("the dashboard shows a shop pack matched by product id, then handle", () => {
   const before = dashboardOwnedPacks({
     ownership: [],
     shopPacks: [],
-    packs: [{ id: "pack-1", slug: "be-a-pirate-for-the-day", title: "Be a pirate for the day", shopify_product_id: null }],
+    packs: [{ id: "pack-1", slug: "free-mini-quest", title: "Free Mini Quest", shopify_product_id: null, shopify_handle: "free-mini-quest" }],
   });
   assert.equal(before.length, 0);
-  const after = dashboardOwnedPacks({
+  const byId = dashboardOwnedPacks({
     ownership: [],
-    shopPacks: [{ handle: "pirate-adventure", product_id: pirate, owned_since: "2026-03-01T00:00:00.000Z" }],
-    packs: [{ id: "pack-1", slug: "be-a-pirate-for-the-day", title: "Be a pirate for the day", shopify_product_id: null }],
+    shopPacks: [{ handle: "renamed-handle", product_id: pirate, owned_since: "2026-03-01T00:00:00.000Z" }],
+    packs: [{ id: "pack-1", slug: "free-mini-quest", title: "Free Mini Quest", shopify_product_id: pirate, shopify_handle: "free-mini-quest" }],
   });
-  assert.deepEqual(after, [{ pack_id: "pack-1", granted_at: "2026-03-01T00:00:00.000Z" }]);
+  assert.deepEqual(byId, [{ pack_id: "pack-1", granted_at: "2026-03-01T00:00:00.000Z" }]);
+  const byHandle = dashboardOwnedPacks({
+    ownership: [],
+    shopPacks: [{ handle: "free-mini-quest", product_id: null, owned_since: "2026-03-02T00:00:00.000Z" }],
+    packs: [{ id: "pack-2", slug: "other", title: "Other", shopify_product_id: null, shopify_handle: "free-mini-quest" }],
+  });
+  assert.equal(byHandle[0]?.pack_id, "pack-2");
 });
 
 test("the banner changes from empty to start when the pack becomes owned", () => {
@@ -43,6 +50,7 @@ test("the banner changes from empty to start when the pack becomes owned", () =>
   });
   assert.equal(banners[0]?.state, "start");
   assert.equal(banners[0]?.title, "Be a pirate for the day");
+  assert.equal(banners[0]?.nextStep, "Content coming soon");
 });
 
 test("My Group lists order number, date, packs and status without an email", () => {

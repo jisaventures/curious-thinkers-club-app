@@ -3,9 +3,10 @@ import { currentAuthUser } from "@/lib/supabase/current-user";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { shopifyCustomerEnv } from "@/lib/shopify/config";
 import { applyNameFallbacks, loadCustomerCore, loadCustomerNameFallbacks, loadCustomerOrders, refreshAccessToken, ShopifyAuthError, type ShopCustomer, type TokenSet } from "@/lib/shopify/customer-api";
-import { packByHandle } from "@/lib/shopify/catalog";
 import { nameSavePlan, pickFirstName, type ShopName } from "@/lib/shopify/name";
-import { catalogPackId, mapOwnedPacks, mapProcessingPacks, type CatalogPackRow } from "@/lib/shopify/ownership";
+import { catalogPackId } from "@/lib/shopify/ownership";
+import { ensurePacksForLines, grantsForLines, unlockLines } from "@/lib/shopify/pack-sync";
+import { packTypeConfigFromEnv } from "@/lib/shopify/pack-link";
 import { shopSignInRequired, tokenNeedsRefresh } from "@/lib/shopify/token";
 import { openJson, sealJson } from "@/lib/shopify/seal";
 import { isMissingColumn, persistShopSession, publicDbError, readDebugSession, type SessionStore, type SessionWriteError } from "@/lib/shopify/session-store";
@@ -378,14 +379,14 @@ async function clubOwnershipMissing(admin: ReturnType<typeof createAdminClient>,
   const [shopRes, ownershipRes, packsRes] = await Promise.all([
     admin.from("shopify_owned_packs").select("handle, product_id").eq("account_id", accountId).eq("status", "owned"),
     admin.from("pack_ownership").select("pack_id").eq("account_id", accountId),
-    admin.from("packs").select("id, slug, title, shopify_product_id"),
+    admin.from("packs").select("id, slug, title, shopify_product_id, shopify_handle"),
   ]);
   if (shopRes.error || ownershipRes.error || packsRes.error) return true;
   const ownedIds = new Set((ownershipRes.data ?? []).map((row) => row.pack_id));
   return (shopRes.data ?? []).some((row) => {
     const packId = catalogPackId(
-      { handle: row.handle, productId: row.product_id ?? "", orderName: "", ownedSince: null },
-      (packsRes.data ?? []) as CatalogPackRow[],
+      { handle: row.handle, productId: row.product_id ?? "" },
+      packsRes.data ?? [],
     );
     return Boolean(packId) && !ownedIds.has(packId);
   });
@@ -393,43 +394,28 @@ async function clubOwnershipMissing(admin: ReturnType<typeof createAdminClient>,
 
 async function writeOwnedPacks(accountId: string, orders: Awaited<ReturnType<typeof loadCustomerOrders>>["orders"]) {
   const admin = createAdminClient();
-  const owned = mapOwnedPacks(orders, (message) => console.warn(message));
-  const processing = new Set(mapProcessingPacks(orders));
-  for (const handle of owned.map((pack) => pack.handle)) processing.delete(handle);
+  const lines = unlockLines(orders, packTypeConfigFromEnv());
+  const catalog = await ensurePacksForLines(lines);
+  const grants = grantsForLines(lines, catalog);
   const now = new Date().toISOString();
-  const rows = [
-    ...owned.map((pack) => ({
-      account_id: accountId,
-      handle: pack.handle,
-      product_id: pack.productId,
-      order_name: pack.orderName,
-      owned_since: pack.ownedSince,
-      status: "owned" as const,
-      synced_at: now,
-    })),
-    ...[...processing].flatMap((handle) => {
-      const pack = packByHandle(handle);
-      if (!pack) return [];
-      return [{ account_id: accountId, handle, product_id: pack.productId, order_name: null, owned_since: null, status: "processing" as const, synced_at: now }];
-    }),
-  ];
+  const rows = grants.map((pack) => ({
+    account_id: accountId,
+    handle: pack.handle,
+    product_id: pack.productId,
+    order_name: pack.orderName,
+    owned_since: pack.ownedSince,
+    status: "owned" as const,
+    synced_at: now,
+  }));
   const keep = new Set(rows.map((row) => row.handle));
-  const [packsRes, existingRes] = await Promise.all([
-    admin.from("packs").select("id, slug, title, shopify_product_id"),
-    admin.from("shopify_owned_packs").select("handle").eq("account_id", accountId),
-  ]);
-  const catalog = (packsRes.data ?? []) as CatalogPackRow[];
-  const ownership = owned.flatMap((pack) => {
-    const packId = catalogPackId(pack, catalog);
-    if (!packId) return [];
-    return [{
-      account_id: accountId,
-      pack_id: packId,
-      source: "shopify_webhook" as const,
-      shopify_order_id: pack.orderName,
-    }];
-  });
+  const existingRes = await admin.from("shopify_owned_packs").select("handle").eq("account_id", accountId);
   const stale = (existingRes.data ?? []).map((row) => row.handle).filter((handle) => !keep.has(handle));
+  const ownership = grants.map((pack) => ({
+    account_id: accountId,
+    pack_id: pack.packId,
+    source: "shopify_webhook" as const,
+    shopify_order_id: pack.orderName,
+  }));
   const [savedPacks, removedPacks, savedOwnership] = await Promise.all([
     rows.length ? admin.from("shopify_owned_packs").upsert(rows, { onConflict: "account_id,handle" }) : Promise.resolve({ error: null }),
     stale.length ? admin.from("shopify_owned_packs").delete().eq("account_id", accountId).in("handle", stale) : Promise.resolve({ error: null }),
@@ -437,14 +423,14 @@ async function writeOwnedPacks(accountId: string, orders: Awaited<ReturnType<typ
       ? admin.from("pack_ownership").upsert(ownership, { onConflict: "account_id,pack_id", ignoreDuplicates: true })
       : Promise.resolve({ error: null }),
   ]);
-  const ownershipWriteError = [savedPacks.error, removedPacks.error, savedOwnership.error, packsRes.error, existingRes.error]
+  const ownershipWriteError = [savedPacks.error, removedPacks.error, savedOwnership.error, existingRes.error]
     .filter((error) => error)
     .map((error) => publicDbError(error))[0] ?? null;
   if (!ownershipWriteError) {
     const marked = await admin.from("shopify_customer_sessions").update({ synced_at: now }).eq("account_id", accountId);
-    if (marked.error) return { refreshed: true as const, count: owned.length, ownershipWriteError: publicDbError(marked.error) };
+    if (marked.error) return { refreshed: true as const, count: grants.length, ownershipWriteError: publicDbError(marked.error) };
   }
-  return { refreshed: true as const, count: owned.length, ownershipWriteError };
+  return { refreshed: true as const, count: grants.length, ownershipWriteError };
 }
 
 export async function accessTokenFor(accountId: string) {
