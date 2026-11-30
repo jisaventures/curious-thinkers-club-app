@@ -83,7 +83,9 @@ test("the debug object only contains codes, paths, versions and sources", () => 
     chosenSource: "profile",
     storedNameIsPlaceholder: false,
     profileSyncedAtColumnExists: true,
+    shopIdColumnExists: true,
     needsRelink: false,
+    sessionWriteError: null,
   };
   const allowed = /^(profile|defaultAddress|addresses|orderBilling|orderShipping|displayName|none|\d{4}-\d{2}|[A-Za-z0-9_]+|customer(?:\.[A-Za-z]+)*)$/;
   const strings: string[] = [];

@@ -2,13 +2,14 @@ import "server-only";
 import { firstNameFromShopAccount } from "@/lib/auth/shopify";
 import { currentAuthUser } from "@/lib/supabase/current-user";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { createClient } from "@/lib/supabase/server";
 import { shopifyCustomerEnv } from "@/lib/shopify/config";
 import { applyNameFallbacks, loadCustomerCore, loadCustomerNameFallbacks, loadCustomerOrders, refreshAccessToken, ShopifyAuthError, type ShopCustomer, type TokenSet } from "@/lib/shopify/customer-api";
 import { packByHandle } from "@/lib/shopify/catalog";
 import { pickFirstName, type ShopName } from "@/lib/shopify/name";
 import { mapOwnedPacks, mapProcessingPacks } from "@/lib/shopify/ownership";
 import { openJson, sealJson } from "@/lib/shopify/seal";
+import { isMissingColumn, persistShopSession, publicDbError, readDebugSession, type SessionStore, type SessionWriteError } from "@/lib/shopify/session-store";
+import { createClient, type PendingAuthCookie } from "@/lib/supabase/server";
 import { startTimer } from "@/lib/timing";
 
 const SYNC_GAP_MS = 5 * 60 * 1000;
@@ -45,8 +46,9 @@ function shopName(customer: ShopCustomer): ShopName {
 
 function logDb(step: string, error: { code?: string; message?: string } | null) {
   if (!error) return false;
-  console.warn(`[profile] ${step} failed`, { code: error.code, message: error.message });
-  if (error.code === "42703") {
+  const safe = publicDbError(error);
+  console.warn(`[profile] ${step} failed`, safe);
+  if (isMissingColumn(error, "profile_synced_at")) {
     profileColumnMissing.current = true;
     console.warn("[profile] profile_synced_at column missing – run: npx supabase db push --remote=ylbduijhhshlxcyfltlj");
   }
@@ -60,6 +62,51 @@ function recentlyTried(accountId: string) {
   return false;
 }
 
+const ACCOUNT_NAME = /^[A-Za-z][A-Za-z '\-]{0,39}$/;
+
+function accountDisplayName(name: string | null) {
+  return name && ACCOUNT_NAME.test(name) ? name : null;
+}
+
+async function ensureAccountRow(
+  admin: ReturnType<typeof createAdminClient>,
+  accountId: string,
+  email: string,
+  displayName: string | null,
+  customerGid: string,
+) {
+  const safeName = accountDisplayName(displayName);
+  const patch: { email: string; shopify_customer_id: string; display_name?: string } = { email, shopify_customer_id: customerGid };
+  if (safeName) patch.display_name = safeName;
+  let updated = await admin.from("accounts").update(patch).eq("id", accountId).select("id");
+  if (updated.error && patch.display_name) {
+    logDb("accounts update", updated.error);
+    updated = await admin.from("accounts").update({ email, shopify_customer_id: customerGid }).eq("id", accountId).select("id");
+  }
+  if (updated.error?.code === "23505") {
+    const owner = await admin.from("accounts").select("id, email, is_adult_confirmed").eq("shopify_customer_id", customerGid).maybeSingle();
+    logDb("accounts select", owner.error);
+    if (owner.data?.id) return { accountId: owner.data.id as string, email: (owner.data.email as string | null) ?? email, adult: Boolean(owner.data.is_adult_confirmed), error: null };
+  }
+  logDb("accounts update", updated.error);
+  if (!updated.error && (updated.data?.length ?? 0) > 0) return { accountId, email, adult: null as boolean | null, error: null };
+  if (updated.error && updated.error.code !== "23505") return { accountId, email, adult: null as boolean | null, error: publicDbError(updated.error) };
+  const inserted = await admin.from("accounts").insert({
+    id: accountId,
+    email,
+    display_name: safeName ?? "Friend",
+    role: "member",
+    shopify_customer_id: customerGid,
+  }).select("id");
+  if (inserted.error?.code === "23505") {
+    const owner = await admin.from("accounts").select("id, email, is_adult_confirmed").eq("shopify_customer_id", customerGid).maybeSingle();
+    logDb("accounts select", owner.error);
+    if (owner.data?.id) return { accountId: owner.data.id as string, email: (owner.data.email as string | null) ?? email, adult: Boolean(owner.data.is_adult_confirmed), error: null };
+  }
+  logDb("accounts insert", inserted.error);
+  return { accountId, email, adult: null as boolean | null, error: inserted.error ? publicDbError(inserted.error) : null };
+}
+
 function nameToStore(customer: ShopCustomer, existingName: string | null | undefined, adult: boolean) {
   const picked = pickFirstName(shopName(customer));
   const existing = firstNameFromShopAccount(existingName);
@@ -71,14 +118,22 @@ function nameToStore(customer: ShopCustomer, existingName: string | null | undef
 export async function needsRelink(accountId: string) {
   const admin = createAdminClient();
   const shopId = shopifyCustomerEnv().shopId;
-  const sessionRes = await admin.from("shopify_customer_sessions").select("shop_id, customer_gid").eq("account_id", accountId).maybeSingle();
-  const missingShopColumn = logDb("session select", sessionRes.error);
-  if (missingShopColumn && sessionRes.error?.code === "42703") return false;
-  if (!sessionRes.data) return true;
-  if (!sessionRes.data.shop_id || sessionRes.data.shop_id !== shopId) return true;
+  const sessionRes = await admin.from("shopify_customer_sessions").select("account_id, customer_gid, shop_id").eq("account_id", accountId).maybeSingle();
+  let row = sessionRes.data as { account_id?: string; customer_gid?: string; shop_id?: string | null } | null;
+  if (sessionRes.error && isMissingColumn(sessionRes.error, "shop_id")) {
+    const base = await admin.from("shopify_customer_sessions").select("account_id, customer_gid").eq("account_id", accountId).maybeSingle();
+    logDb("session select", base.error);
+    if (base.error) return false;
+    row = base.data;
+  } else if (sessionRes.error) {
+    logDb("session select", sessionRes.error);
+    return false;
+  }
+  if (!row?.account_id) return true;
+  if (shopId && Object.prototype.hasOwnProperty.call(row, "shop_id") && row.shop_id !== shopId) return true;
   const accountRes = await admin.from("accounts").select("shopify_customer_id").eq("id", accountId).maybeSingle();
   logDb("accounts select", accountRes.error);
-  if (accountRes.data?.shopify_customer_id && sessionRes.data.customer_gid !== accountRes.data.shopify_customer_id) return true;
+  if (accountRes.data?.shopify_customer_id && row.customer_gid !== accountRes.data.shopify_customer_id) return true;
   try {
     await accessTokenFor(accountId);
     return false;
@@ -99,7 +154,7 @@ export async function existingShopSession() {
   return { accountId: user.id, adult: Boolean(account.data?.is_adult_confirmed) };
 }
 
-export async function establishShopSession(input: { tokens: TokenSet; sub: string; email: string }) {
+export async function establishShopSession(input: { tokens: TokenSet; sub: string; email: string }, cookieSink?: PendingAuthCookie[]) {
   const core = await loadCustomerCore(input.tokens.accessToken);
   const customer = core.customer;
   const customerGid = customer.id;
@@ -112,42 +167,71 @@ export async function establishShopSession(input: { tokens: TokenSet; sub: strin
   let adult = Boolean(existing?.is_adult_confirmed);
   let decision = nameToStore(customer, existing?.display_name, adult);
 
-  if (!accountId) {
+  if (!accountId && existingRes.error) {
+    const byEmail = await admin.from("accounts").select("id, display_name, is_adult_confirmed").eq("email", email).maybeSingle();
+    logDb("accounts select", byEmail.error);
+    if (!byEmail.data?.id) throw new ShopifyAuthError("We couldn't open your club account.", existingRes.error.code || "account");
+    accountId = byEmail.data.id;
+    adult = Boolean(byEmail.data.is_adult_confirmed);
+    decision = nameToStore(customer, byEmail.data.display_name, adult);
+  } else if (!accountId) {
     const created = await admin.auth.admin.createUser({
       email,
       email_confirm: true,
       user_metadata: decision.name ? { display_name: decision.name } : {},
     });
     if (created.error || !created.data.user) {
-      const { data: byEmail } = await admin.from("accounts").select("id, display_name, is_adult_confirmed").eq("email", email).maybeSingle();
-      if (!byEmail?.id) throw new ShopifyAuthError("We couldn't open your club account.", "account");
-      accountId = byEmail.id;
-      adult = Boolean(byEmail.is_adult_confirmed);
-      decision = nameToStore(customer, byEmail.display_name, adult);
+      const byEmail = await admin.from("accounts").select("id, display_name, is_adult_confirmed").eq("email", email).maybeSingle();
+      logDb("accounts select", byEmail.error);
+      if (!byEmail.data?.id) throw new ShopifyAuthError("We couldn't open your club account.", "account");
+      accountId = byEmail.data.id;
+      adult = Boolean(byEmail.data.is_adult_confirmed);
+      decision = nameToStore(customer, byEmail.data.display_name, adult);
     } else {
       accountId = created.data.user.id;
     }
   } else if (existing?.email && existing.email.toLowerCase() !== email) {
-    await admin.auth.admin.updateUserById(accountId, { email, email_confirm: true });
+    const emailUpdate = await admin.auth.admin.updateUserById(accountId, { email, email_confirm: true });
+    if (emailUpdate.error) logDb("auth email update", { message: emailUpdate.error.message });
   }
   if (!accountId) throw new ShopifyAuthError("We couldn't open your club account.", "account");
 
-  const accountUpdate: { email: string; shopify_customer_id: string; display_name?: string } = { email, shopify_customer_id: customerGid };
-  if (decision.write && decision.name) accountUpdate.display_name = decision.name;
-  const [updated, , link] = await Promise.all([
-    admin.from("accounts").update(accountUpdate).eq("id", accountId),
-    saveTokens(accountId, customerGid, input.sub, input.tokens, true),
-    admin.auth.admin.generateLink({ type: "magiclink", email }),
-  ]);
-  logDb("accounts update", updated.error);
+  const ensured = await ensureAccountRow(admin, accountId, email, decision.write ? decision.name : null, customerGid);
+  if (ensured.accountId !== accountId) {
+    accountId = ensured.accountId;
+    const owner = await admin.from("accounts").select("email, display_name, is_adult_confirmed").eq("id", accountId).maybeSingle();
+    logDb("accounts select", owner.error);
+    if (owner.data) {
+      adult = Boolean(owner.data.is_adult_confirmed);
+      decision = nameToStore(customer, owner.data.display_name, adult);
+    }
+  }
+  if (ensured.adult != null) adult = ensured.adult;
+
+  const linkEmail = (ensured.email || email).trim().toLowerCase();
+  const link = await admin.auth.admin.generateLink({ type: "magiclink", email: linkEmail });
   console.info(`[profile] refreshed source=${decision.source} changed=${decision.changed} coreOk=true fallbackOk=false`);
 
   const tokenHash = link.data.properties?.hashed_token;
-  if (!tokenHash) throw new ShopifyAuthError("We couldn't open your club account.", "session");
-  const supabase = await createClient();
+  if (link.error || !tokenHash) {
+    logDb("magic link", link.error ? { message: link.error.message } : { code: "session", message: "Missing magic link token." });
+    throw new ShopifyAuthError("We couldn't open your club account.", "session");
+  }
+  const supabase = await createClient(cookieSink);
   const verified = await supabase.auth.verifyOtp({ type: "magiclink", token_hash: tokenHash });
   if (verified.error) throw new ShopifyAuthError("We couldn't open your club account.", "session");
-  return { accountId, adult };
+  const authed = await supabase.auth.getUser();
+  if (authed.data.user?.id && authed.data.user.id !== accountId) {
+    console.warn("[profile] shop session stored for the signed-in account");
+    accountId = authed.data.user.id;
+    const fresh = await admin.from("accounts").select("is_adult_confirmed").eq("id", accountId).maybeSingle();
+    logDb("accounts select", fresh.error);
+    if (fresh.data) adult = Boolean(fresh.data.is_adult_confirmed);
+    await ensureAccountRow(admin, accountId, linkEmail, decision.write ? decision.name : null, customerGid);
+  }
+
+  const saved = await saveTokens(accountId, customerGid, input.sub, input.tokens, true);
+  return { accountId, adult, sessionWriteError: saved.ok ? null : saved.error ?? { code: "db", message: "Session write failed." } };
 }
 
 export async function refreshShopProfile(accountId: string, options: { maxAgeMs?: number; coreOnly?: boolean } = {}) {
@@ -253,11 +337,15 @@ async function refreshStoredToken(accountId: string) {
   if (!row || !refreshToken) throw new ShopifyAuthError("Shop session expired.", "invalid_token");
   try {
     const next = await refreshAccessToken(refreshToken);
-    await saveTokens(accountId, row.customer_gid, row.shopify_sub, next);
+    const saved = await saveTokens(accountId, row.customer_gid, row.shopify_sub, next);
+    if (!saved.ok) throw new ShopifyAuthError("Shop session expired.", saved.error?.code || "db");
     return next.accessToken;
-  } catch {
-    await admin.from("shopify_customer_sessions").delete().eq("account_id", accountId);
-    throw new ShopifyAuthError("Shop session expired.", "invalid_token");
+  } catch (error) {
+    if (error instanceof ShopifyAuthError && (error.code === "invalid_grant" || error.code === "invalid_token" || error.code.startsWith("http_4"))) {
+      await admin.from("shopify_customer_sessions").delete().eq("account_id", accountId);
+      throw new ShopifyAuthError("Shop session expired.", "invalid_token");
+    }
+    throw error;
   }
 }
 
@@ -323,7 +411,8 @@ export async function accessTokenFor(accountId: string) {
   }
   try {
     const next = await refreshAccessToken(refreshToken);
-    await saveTokens(accountId, row.customer_gid, row.shopify_sub, next);
+    const saved = await saveTokens(accountId, row.customer_gid, row.shopify_sub, next);
+    if (!saved.ok) throw new ShopifyAuthError("Shop session expired.", saved.error?.code || "db");
     return { accessToken: next.accessToken, idToken: next.idToken };
   } catch (error) {
     if (error instanceof ShopifyAuthError && (error.code === "invalid_grant" || error.code === "invalid_token" || error.code.startsWith("http_4"))) {
@@ -345,21 +434,46 @@ export async function shopifyLogoutMaterial(accountId: string) {
   return { refreshToken, idToken };
 }
 
+function shopSessionStore(admin: ReturnType<typeof createAdminClient>): SessionStore {
+  return {
+    async upsert(row, onConflict) {
+      const saved = await admin.from("shopify_customer_sessions").upsert(row, { onConflict });
+      return { error: saved.error ? { code: saved.error.code, message: saved.error.message } : null };
+    },
+    async deleteOtherCustomer(customerGid, accountId) {
+      const deleted = await admin.from("shopify_customer_sessions").delete().eq("customer_gid", customerGid).neq("account_id", accountId);
+      return { error: deleted.error ? { code: deleted.error.code, message: deleted.error.message } : null };
+    },
+    async selectByAccount(accountId) {
+      const selected = await admin.from("shopify_customer_sessions").select("*").eq("account_id", accountId).maybeSingle();
+      return {
+        data: (selected.data as Record<string, unknown> | null) ?? null,
+        error: selected.error ? { code: selected.error.code, message: selected.error.message } : null,
+      };
+    },
+  };
+}
+
+export async function loadDebugSession(accountId: string, writeError: SessionWriteError | null) {
+  return readDebugSession(shopSessionStore(createAdminClient()), accountId, writeError);
+}
+
 async function saveTokens(accountId: string, customerGid: string, sub: string, tokens: TokenSet, stampProfile = false) {
   const admin = createAdminClient();
   const seal = (value: string) => sealJson(value, secret());
-  const saved = await admin.from("shopify_customer_sessions").upsert({
-    account_id: accountId,
-    customer_gid: customerGid,
-    shopify_sub: sub,
-    access_token: seal(tokens.accessToken),
-    access_expires_at: new Date(Date.now() + tokens.expiresIn * 1000).toISOString(),
-    refresh_token: seal(tokens.refreshToken),
-    id_token: seal(tokens.idToken),
-    updated_at: new Date().toISOString(),
-    shop_id: shopifyCustomerEnv().shopId || null,
-    ...(stampProfile ? { profile_synced_at: new Date().toISOString() } : {}),
+  const saved = await persistShopSession(shopSessionStore(admin), {
+    accountId,
+    customerGid,
+    sub,
+    accessToken: seal(tokens.accessToken),
+    accessExpiresAt: new Date(Date.now() + tokens.expiresIn * 1000).toISOString(),
+    refreshToken: seal(tokens.refreshToken),
+    idToken: seal(tokens.idToken),
+    shopId: shopifyCustomerEnv().shopId || null,
+    profileSyncedAt: stampProfile ? new Date().toISOString() : null,
   });
-  logDb("save tokens", saved.error);
+  if (!saved.ok && saved.error) console.warn("[profile] save tokens failed", saved.error);
+  else if (saved.omittedColumns.length) console.warn("[profile] session saved without columns", { columns: saved.omittedColumns.join(",") });
+  return saved;
 }
 
