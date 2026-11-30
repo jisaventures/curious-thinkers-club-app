@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mapOwnedPacks, type ShopOrder } from "./ownership.ts";
+import { catalogPackId, mapOwnedPacks, summarizeOrders, type ShopOrder } from "./ownership.ts";
 
 const pirate = "gid://shopify/Product/16749176979847";
 const free = "gid://shopify/Product/16749174817159";
@@ -57,12 +57,70 @@ test("excludes cancelled, refunded, and fully refunded lines", () => {
   assert.deepEqual(owned.map((pack) => pack.handle), ["free-mini-quest"]);
 });
 
-test("a pending order is not unlocked", () => {
+test("a pending paid order is not unlocked, and a free order is", () => {
   const owned = mapOwnedPacks([
     order({ name: "#wait", financialStatus: "PENDING", lineItems: [{ productId: pirate, productType: "Questbook", refundableQuantity: 1 }] }),
-    order({ name: "#hold", financialStatus: "AUTHORIZED", lineItems: [{ productId: free, productType: "Free Questbook", refundableQuantity: 1 }] }),
+    order({ name: "#free", financialStatus: "PENDING", totalAmount: "0.00", lineItems: [{ productId: free, productType: null, refundableQuantity: null }] }),
   ]);
-  assert.equal(owned.length, 0);
+  assert.deepEqual(owned.map((pack) => pack.handle), ["free-mini-quest"]);
+});
+
+test("a zero-total order unlocks its pack", () => {
+  const owned = mapOwnedPacks([
+    order({
+      name: "#free-paid",
+      financialStatus: "PENDING",
+      totalAmount: "0.0",
+      lineItems: [{ title: "Pirate Adventure", productId: null, productType: null, refundableQuantity: null }],
+    }),
+  ]);
+  assert.deepEqual(owned.map((pack) => pack.handle), ["pirate-adventure"]);
+});
+
+test("a shop product id links to the club pack even when the slug differs", () => {
+  const owned = mapOwnedPacks([
+    order({
+      name: "#id",
+      financialStatus: "PAID",
+      lineItems: [{ productId: pirate, productType: null, refundableQuantity: null }],
+    }),
+  ])[0];
+  assert.ok(owned);
+  assert.equal(
+    catalogPackId(owned, [{ id: "pack-1", slug: "be-a-pirate-for-the-day", title: "Be a pirate for the day", shopify_product_id: pirate }]),
+    "pack-1",
+  );
+});
+
+test("a matching product id unlocks when the shop omits the product type", () => {
+  const owned = mapOwnedPacks([
+    order({
+      name: "#bare",
+      financialStatus: "PAID",
+      lineItems: [{ productId: pirate, productType: null, refundableQuantity: null }],
+    }),
+  ]);
+  assert.deepEqual(owned.map((pack) => pack.handle), ["pirate-adventure"]);
+});
+
+test("the pack summary counts orders and unmatched ids without order names", () => {
+  const summary = summarizeOrders([
+    order({
+      name: "Secret #1001",
+      financialStatus: "PAID",
+      lineItems: [
+        { productId: pirate, productType: null, refundableQuantity: null },
+        { handle: "unknown-pack", productId: "gid://shopify/Product/42", productType: "Questbook", refundableQuantity: 1 },
+      ],
+    }),
+  ]);
+  assert.equal(summary.ordersFound, 1);
+  assert.equal(summary.lineItemsFound, 2);
+  assert.equal(summary.matchedPacks, 1);
+  assert.deepEqual(summary.unmatchedHandles, ["unknown-pack"]);
+  assert.deepEqual(summary.unmatchedProductIds, ["gid://shopify/Product/42"]);
+  assert.equal(JSON.stringify(summary).includes("Secret"), false);
+  assert.equal(JSON.stringify(summary).includes("#1001"), false);
 });
 
 test("a product handle unlocks the pack even when the product id is from an older store", () => {

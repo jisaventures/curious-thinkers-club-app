@@ -33,6 +33,13 @@ test("service_role can read and write every app table and its sequences", () => 
   assert.match(sql, /grant usage, select on all sequences in schema public to service_role/);
 });
 
+test("signed-in members can read owned packs and cannot write them", () => {
+  const sql = readFileSync(new URL("../../supabase/migrations/20261202140000_owned_packs_read.sql", import.meta.url), "utf8").toLowerCase();
+  assert.match(sql, /grant select on public\.shopify_owned_packs to authenticated/);
+  assert.equal(/grant (insert|update|delete|all)/.test(sql), false);
+  assert.equal(sql.includes("to anon"), false);
+});
+
 test("shop session tokens stay closed to anon and authenticated", () => {
   assert.match(sql, /alter table public\.shopify_customer_sessions enable row level security/);
   assert.match(sql, /revoke all on public\.shopify_customer_sessions from anon, authenticated/);

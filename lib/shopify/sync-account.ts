@@ -5,13 +5,13 @@ import { shopifyCustomerEnv } from "@/lib/shopify/config";
 import { applyNameFallbacks, loadCustomerCore, loadCustomerNameFallbacks, loadCustomerOrders, refreshAccessToken, ShopifyAuthError, type ShopCustomer, type TokenSet } from "@/lib/shopify/customer-api";
 import { packByHandle } from "@/lib/shopify/catalog";
 import { nameSavePlan, pickFirstName, type ShopName } from "@/lib/shopify/name";
-import { mapOwnedPacks, mapProcessingPacks } from "@/lib/shopify/ownership";
+import { catalogPackId, mapOwnedPacks, mapProcessingPacks, type CatalogPackRow } from "@/lib/shopify/ownership";
 import { openJson, sealJson } from "@/lib/shopify/seal";
 import { isMissingColumn, persistShopSession, publicDbError, readDebugSession, type SessionStore, type SessionWriteError } from "@/lib/shopify/session-store";
 import { createClient, type PendingAuthCookie } from "@/lib/supabase/server";
 import { startTimer } from "@/lib/timing";
 
-const SYNC_GAP_MS = 5 * 60 * 1000;
+const SYNC_GAP_MS = 60 * 1000;
 const PROFILE_GAP_MS = 10 * 60 * 1000;
 
 type StoredSession = {
@@ -319,7 +319,7 @@ export async function syncOwnedPacks(accountId: string, accessToken: string, for
   if (!force && syncedAt && Date.now() - syncedAt < SYNC_GAP_MS) {
     timer.mark("fresh");
     timer.done();
-    return { refreshed: false as const };
+    return { refreshed: false as const, orders: null, ownershipWriteError: null };
   }
 
   let token = accessToken;
@@ -330,25 +330,31 @@ export async function syncOwnedPacks(accountId: string, accessToken: string, for
     if (error instanceof ShopifyAuthError && error.code === "invalid_token") throw error;
   }
 
-  let orders;
+  let loaded;
   try {
-    orders = (await loadCustomerOrders(token)).orders;
+    loaded = await loadCustomerOrders(token);
   } catch (error) {
     if (error instanceof ShopifyAuthError && error.code === "invalid_token") {
       const refreshed = await refreshStoredToken(accountId);
-      orders = (await loadCustomerOrders(refreshed)).orders;
+      loaded = await loadCustomerOrders(refreshed);
     } else if (error instanceof ShopifyAuthError && (error.code === "throttled" || error.code === "shop_unavailable")) {
       timer.done();
-      return { refreshed: false as const };
+      return {
+        refreshed: false as const,
+        orders: { ok: false, errorCodes: [error.code], orders: [], customerId: null },
+        ownershipWriteError: null,
+      };
     } else {
       throw error;
     }
   }
   timer.mark("orders");
-  const result = await writeOwnedPacks(accountId, orders);
+  const result = await writeOwnedPacks(accountId, loaded.orders);
   timer.mark("save");
   timer.done();
-  return result;
+  if (!loaded.ok) console.warn("[packs] orders query failed", { codes: loaded.errorCodes.join(",") });
+  if (result.ownershipWriteError) console.warn("[packs] ownership write failed", result.ownershipWriteError);
+  return { ...result, orders: loaded };
 }
 
 async function refreshStoredToken(accountId: string) {
@@ -395,27 +401,36 @@ async function writeOwnedPacks(accountId: string, orders: Awaited<ReturnType<typ
   ];
   const keep = new Set(rows.map((row) => row.handle));
   const [packsRes, existingRes] = await Promise.all([
-    owned.length ? admin.from("packs").select("id, slug").in("slug", owned.map((pack) => pack.handle)) : Promise.resolve({ data: [] as Array<{ id: string; slug: string }> }),
+    admin.from("packs").select("id, slug, title, shopify_product_id"),
     admin.from("shopify_owned_packs").select("handle").eq("account_id", accountId),
   ]);
+  const catalog = (packsRes.data ?? []) as CatalogPackRow[];
+  const ownership = owned.flatMap((pack) => {
+    const packId = catalogPackId(pack, catalog);
+    if (!packId) return [];
+    return [{
+      account_id: accountId,
+      pack_id: packId,
+      source: "shopify_webhook" as const,
+      shopify_order_id: pack.orderName,
+    }];
+  });
   const stale = (existingRes.data ?? []).map((row) => row.handle).filter((handle) => !keep.has(handle));
-  await Promise.all([
-    rows.length ? admin.from("shopify_owned_packs").upsert(rows, { onConflict: "account_id,handle" }) : Promise.resolve(),
-    stale.length ? admin.from("shopify_owned_packs").delete().eq("account_id", accountId).in("handle", stale) : Promise.resolve(),
-    packsRes.data?.length
-      ? admin.from("pack_ownership").upsert(
-          packsRes.data.map((pack) => ({
-            account_id: accountId,
-            pack_id: pack.id,
-            source: "shopify_webhook" as const,
-            shopify_order_id: owned.find((item) => item.handle === pack.slug)?.orderName ?? null,
-          })),
-          { onConflict: "account_id,pack_id", ignoreDuplicates: true },
-        )
-      : Promise.resolve(),
+  const [savedPacks, removedPacks, savedOwnership] = await Promise.all([
+    rows.length ? admin.from("shopify_owned_packs").upsert(rows, { onConflict: "account_id,handle" }) : Promise.resolve({ error: null }),
+    stale.length ? admin.from("shopify_owned_packs").delete().eq("account_id", accountId).in("handle", stale) : Promise.resolve({ error: null }),
+    ownership.length
+      ? admin.from("pack_ownership").upsert(ownership, { onConflict: "account_id,pack_id", ignoreDuplicates: true })
+      : Promise.resolve({ error: null }),
   ]);
-  await admin.from("shopify_customer_sessions").update({ synced_at: now }).eq("account_id", accountId);
-  return { refreshed: true as const, count: owned.length };
+  const ownershipWriteError = [savedPacks.error, removedPacks.error, savedOwnership.error, packsRes.error, existingRes.error]
+    .filter((error) => error)
+    .map((error) => publicDbError(error))[0] ?? null;
+  if (!ownershipWriteError) {
+    const marked = await admin.from("shopify_customer_sessions").update({ synced_at: now }).eq("account_id", accountId);
+    if (marked.error) return { refreshed: true as const, count: owned.length, ownershipWriteError: publicDbError(marked.error) };
+  }
+  return { refreshed: true as const, count: owned.length, ownershipWriteError };
 }
 
 export async function accessTokenFor(accountId: string) {

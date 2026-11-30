@@ -51,14 +51,18 @@ export function isExcludedProduct(input: { handle?: string | null; productId?: s
   return Boolean(gid && EXCLUDED_PRODUCT_IDS.has(gid));
 }
 
-/** Known packs match the product handle first. The product id is only used when the handle is missing or unknown. */
-export function packForLine(input: { handle?: string | null; productId?: string | null }) {
+/** Known packs match the product handle, then the product id, then the catalog title. */
+export function packForLine(input: { handle?: string | null; productId?: string | null; title?: string | null }) {
   const handle = input.handle?.trim();
   if (handle) {
     const byHandle = packByHandle(handle);
     if (byHandle) return byHandle;
   }
-  return packByProductId(input.productId);
+  const byId = packByProductId(input.productId);
+  if (byId) return byId;
+  const title = input.title?.trim().toLowerCase();
+  if (!title) return null;
+  return QUEST_PACKS.find((pack) => pack.title.toLowerCase() === title) ?? null;
 }
 
 export function packByHandle(handle: string) {
@@ -67,9 +71,10 @@ export function packByHandle(handle: string) {
 
 export type ShopLine = {
   handle?: string | null;
+  title?: string | null;
   productId: string | null;
   productType: string | null;
-  refundableQuantity: number;
+  refundableQuantity: number | null;
 };
 
 export type ShopOrder = {
@@ -77,6 +82,7 @@ export type ShopOrder = {
   processedAt: string | null;
   cancelledAt: string | null;
   financialStatus: string | null;
+  totalAmount?: string | null;
   lineItems: ShopLine[];
 };
 
@@ -89,17 +95,37 @@ export type OwnedPack = {
 
 const UNLOCKING = new Set(["PAID", "PARTIALLY_REFUNDED", "PARTIALLY_PAID"]);
 const PACK_TYPES = new Set(["Questbook", "Free Questbook"]);
-
+const CLOSED = new Set(["REFUNDED", "VOIDED", "EXPIRED"]);
 const PROCESSING = new Set(["PENDING", "AUTHORIZED"]);
+
+function orderStatus(order: ShopOrder) {
+  return (order.financialStatus ?? "").trim().toUpperCase();
+}
+
+function zeroTotal(order: ShopOrder) {
+  if (order.totalAmount == null || order.totalAmount === "") return false;
+  const amount = Number(order.totalAmount);
+  return Number.isFinite(amount) && amount <= 0;
+}
+
+/** Paid orders unlock. A £0 order unlocks too, including when the shop leaves it pending. */
+export function orderUnlocksPack(order: ShopOrder, pack: QuestPack) {
+  if (order.cancelledAt) return false;
+  const status = orderStatus(order);
+  if (CLOSED.has(status)) return false;
+  if (pack.productType === "Free Questbook" || zeroTotal(order)) return true;
+  return UNLOCKING.has(status) || status === "";
+}
 
 export function mapProcessingPacks(orders: ShopOrder[]): string[] {
   const handles = new Set<string>();
   for (const order of orders) {
-    if (order.cancelledAt || !PROCESSING.has(order.financialStatus ?? "")) continue;
+    if (order.cancelledAt || !PROCESSING.has(orderStatus(order))) continue;
     for (const line of order.lineItems) {
       if (isExcludedProduct(line)) continue;
       const pack = packForLine(line);
-      if (pack && line.productType === pack.productType) handles.add(pack.handle);
+      if (!pack || orderUnlocksPack(order, pack)) continue;
+      handles.add(pack.handle);
     }
   }
   return [...handles];
@@ -110,13 +136,12 @@ export function mapOwnedPacks(orders: ShopOrder[], warn: (message: string) => vo
 
   for (const order of orders) {
     if (order.cancelledAt) continue;
-    const status = order.financialStatus ?? "";
-    if (!UNLOCKING.has(status)) continue;
+    const status = orderStatus(order);
 
     for (const line of order.lineItems) {
       const productId = line.productId;
       if (isExcludedProduct(line)) continue;
-      if (status === "PARTIALLY_REFUNDED" && line.refundableQuantity <= 0) continue;
+      if (status === "PARTIALLY_REFUNDED" && line.refundableQuantity != null && line.refundableQuantity <= 0) continue;
 
       const pack = packForLine(line);
       if (!pack) {
@@ -125,7 +150,7 @@ export function mapOwnedPacks(orders: ShopOrder[], warn: (message: string) => vo
         }
         continue;
       }
-      if (line.productType !== pack.productType) continue;
+      if (!orderUnlocksPack(order, pack)) continue;
 
       const current = owned.get(pack.handle);
       const since = order.processedAt;
@@ -141,4 +166,44 @@ export function mapOwnedPacks(orders: ShopOrder[], warn: (message: string) => vo
   }
 
   return [...owned.values()];
+}
+
+export type CatalogPackRow = {
+  id: string;
+  slug: string;
+  title: string | null;
+  shopify_product_id: string | null;
+};
+
+/** Club pack row for a Shopify pack: slug, then product id, then title. */
+export function catalogPackId(owned: OwnedPack, rows: CatalogPackRow[]) {
+  const catalog = packByHandle(owned.handle);
+  const numeric = owned.productId.match(/(\d+)$/)?.[1] ?? "";
+  const title = catalog?.title.trim().toLowerCase() ?? "";
+  const row = rows.find((item) => item.slug === owned.handle)
+    ?? rows.find((item) => item.shopify_product_id === owned.productId || (numeric !== "" && item.shopify_product_id === numeric))
+    ?? rows.find((item) => title !== "" && item.title?.trim().toLowerCase() === title);
+  return row?.id ?? null;
+}
+
+/** Counts and unmatched product ids only. Order names and customer details stay out. */
+export function summarizeOrders(orders: ShopOrder[]) {
+  const handles = new Set<string>();
+  const productIds = new Set<string>();
+  let lineItemsFound = 0;
+  for (const order of orders) {
+    for (const line of order.lineItems) {
+      lineItemsFound += 1;
+      if (isExcludedProduct(line) || packForLine(line)) continue;
+      if (line.handle?.trim()) handles.add(line.handle.trim());
+      if (line.productId) productIds.add(productGid(line.productId));
+    }
+  }
+  return {
+    ordersFound: orders.length,
+    lineItemsFound,
+    matchedPacks: mapOwnedPacks(orders).length,
+    unmatchedHandles: [...handles].slice(0, 20),
+    unmatchedProductIds: [...productIds].slice(0, 20),
+  };
 }

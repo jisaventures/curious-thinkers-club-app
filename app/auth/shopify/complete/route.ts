@@ -1,5 +1,5 @@
 import { cookies } from "next/headers";
-import { after, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { siteUrl } from "@/lib/env";
 import { shopifyCookieSecure, shopifyCustomerEnv } from "@/lib/shopify/config";
 import { exchangeAuthorizationCode, ShopifyAuthError } from "@/lib/shopify/customer-api";
@@ -62,11 +62,9 @@ export async function GET(request: Request) {
         const codeName = caught instanceof ShopifyAuthError ? caught.code : caught instanceof Error ? caught.message : "error";
         console.warn("[profile] refresh failed", { code: codeName });
       });
-      after(() => {
-        void syncOwnedPacks(session.accountId, "", true).catch((caught) => {
-          const codeName = caught instanceof ShopifyAuthError ? caught.code : caught instanceof Error ? caught.message : "error";
-          console.warn("[profile] pack sync failed", { code: codeName });
-        });
+      await syncOwnedPacks(session.accountId, "", true).catch((caught) => {
+        const codeName = caught instanceof ShopifyAuthError ? caught.code : caught instanceof Error ? caught.message : "error";
+        console.warn("[packs] sign-in sync failed", { code: codeName });
       });
     }
     timer.mark("name");
